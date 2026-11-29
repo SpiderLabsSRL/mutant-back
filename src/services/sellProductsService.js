@@ -1,6 +1,6 @@
 // src/services/sellProductsService.js
 const { query, pool } = require("../../db");
-const { registrarCobroEnCaja } = require("../utils/cajaMovimientos");
+const { registrarCobroEnCaja, round2 } = require("../utils/cajaMovimientos");
 
 // ============================================
 // HELPER: Obtiene sucursal y caja del usuario
@@ -33,8 +33,10 @@ const resolveUserContext = async (userId, sucursalId = null) => {
 
   // 🔥 ADMIN: resolver sucursal y caja a partir de la sucursal elegida
   if (rol === "admin") {
-    const sucursalFinal =
-      Number(sucursalId) || Number(sucursal_empleado) || 1;
+    const sucursalFinal = Number(sucursalId);
+    if (!sucursalFinal) {
+      throw new Error("Selecciona la sucursal en la que vas a trabajar");
+    }
 
     // 1) Buscar caja abierta por el admin en esa sucursal
     const cajaAbiertaResult = await query(
@@ -355,7 +357,10 @@ const processSale = async (userId, saleData, sucursalId = null) => {
     let caja_id;
 
     if (rol === "admin") {
-      sucursal_id = Number(sucursalId) || Number(sucursal_empleado) || 1;
+      sucursal_id = Number(sucursalId);
+      if (!sucursal_id) {
+        throw new Error("Selecciona la sucursal en la que vas a trabajar");
+      }
 
       // Buscar caja abierta por el admin en esa sucursal
       const cajaAbiertaResult = await client.query(
@@ -428,6 +433,7 @@ const processSale = async (userId, saleData, sucursalId = null) => {
     //      (antes cada línea se validaba contra el stock completo)
     //    - FOR UPDATE bloquea la fila para que dos ventas simultáneas no
     //      vendan el mismo stock
+    const preciosReales = new Map();
     const cantidadesPorProducto = new Map();
     for (const producto of saleData.productos) {
       const cantidad = Number(producto.cantidad);
@@ -445,6 +451,7 @@ const processSale = async (userId, saleData, sucursalId = null) => {
       const productQuery = `
         SELECT
           p.nombre,
+          p.precio_venta,
           ps.stock,
           ps.stock IS NULL as sin_stock
         FROM producto_sucursal ps
@@ -463,6 +470,7 @@ const processSale = async (userId, saleData, sucursalId = null) => {
       }
 
       const productInfo = productResult.rows[0];
+      preciosReales.set(productoId, Number(productInfo.precio_venta));
 
       if (!productInfo.sin_stock) {
         const currentStock = productInfo.stock || 0;
@@ -473,6 +481,42 @@ const processSale = async (userId, saleData, sucursalId = null) => {
         }
       }
     }
+
+    // 3b. El precio y los totales se calculan aquí: no se confía en los del
+    //     navegador (se podía vender a cualquier precio editando la petición)
+    let subtotalReal = 0;
+    for (const producto of saleData.productos) {
+      const precio = preciosReales.get(Number(producto.producto_id));
+      producto.precio_unitario = precio;
+      producto.subtotal = round2(precio * Number(producto.cantidad));
+      subtotalReal = round2(subtotalReal + producto.subtotal);
+    }
+    const descuentoVenta = round2(saleData.descuento || 0);
+    const totalReal = round2(subtotalReal - descuentoVenta);
+    if (descuentoVenta < 0 || totalReal < 0) {
+      throw new Error("El descuento no es válido");
+    }
+    if (Math.abs(totalReal - Number(saleData.total)) > 0.01) {
+      throw new Error(
+        "El total no coincide con los precios actuales. Recarga la página."
+      );
+    }
+    if (!["efectivo", "qr", "mixto"].includes(saleData.forma_pago)) {
+      throw new Error("Forma de pago inválida");
+    }
+    if (
+      saleData.forma_pago === "mixto" &&
+      (Number(saleData.monto_efectivo) < 0 ||
+        Number(saleData.monto_qr) < 0 ||
+        Math.abs(
+          Number(saleData.monto_efectivo) + Number(saleData.monto_qr) - totalReal
+        ) > 0.01)
+    ) {
+      throw new Error("Efectivo y QR deben sumar el total");
+    }
+    saleData.subtotal = subtotalReal;
+    saleData.descuento = descuentoVenta;
+    saleData.total = totalReal;
 
     // 4. Validar cupón
     let cuponId = null;

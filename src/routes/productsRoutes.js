@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const productsController = require("../controllers/productsController");
+const { sucursalPermitida } = require("../middleware/seguridad");
 const { authenticate, authorize } = require("../middleware/loginmiddleware");
 
 // ============================================
@@ -11,7 +12,7 @@ const { authenticate, authorize } = require("../middleware/loginmiddleware");
 // ============================================
 // RUTAS PROTEGIDAS
 // ============================================
-router.use(authenticate);
+router.use(authenticate, authorize(["admin", "recepcionista"]), sucursalPermitida);
 
 // --- Productos ---
 router.get("/products", productsController.getProducts);

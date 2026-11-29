@@ -33,7 +33,9 @@ const authenticate = async (req, res, next) => {
     }
 
     // 4. Verificar y decodificar el token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    const decoded = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ["HS256"],
+    });
 
     if (!decoded || !decoded.id) {
       return res.status(401).json({
@@ -42,11 +44,17 @@ const authenticate = async (req, res, next) => {
       });
     }
 
-    // 5. Verificar si es usuario empleado o cliente
+    // 5. usuarios y usuarios_clientes tienen ids independientes: hay que
+    //    buscar en la tabla que indica el token. Si no, el cliente con id 1
+    //    entraría como el empleado con id 1.
     let user = null;
-    let userType = 'empleado';
-    
-    // Primero buscar en usuarios (empleados)
+    if (!["empleado", "cliente"].includes(decoded.userType)) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid token payload",
+      });
+    }
+
     const userQuery = `
       SELECT 
         u.id as idusuario,
@@ -59,61 +67,52 @@ const authenticate = async (req, res, next) => {
         p.nombres,
         p.apellidos,
         ec.caja_id as idcaja,
-        s.nombre as sucursalNombre
+        s.nombre as "sucursalNombre",
+        s.estado as estado_sucursal
       FROM usuarios u
       INNER JOIN empleados e ON u.empleado_id = e.id
       INNER JOIN personas p ON e.persona_id = p.id
       LEFT JOIN empleado_caja ec ON e.id = ec.empleado_id AND ec.estado = 1
       LEFT JOIN sucursales s ON e.sucursal_id = s.id
-      WHERE u.id = $1 AND e.estado = 1
+      WHERE u.id = $1 AND e.estado = 1 AND COALESCE(u.estado, 1) = 1
     `;
     
-    const userResult = await db.query(userQuery, [decoded.id]);
-    
-    if (userResult.rows.length === 0) {
-      // Si no es empleado, buscar en usuarios_clientes
-      userType = 'cliente';
-      const clientQuery = `
-        SELECT 
-          uc.id as idusuario,
-          uc.username,
-          'cliente' as rol
-        FROM usuarios_clientes uc
-        WHERE uc.id = $1
-      `;
-      
-      const clientResult = await db.query(clientQuery, [decoded.id]);
-      
+    if (decoded.userType === "cliente") {
+      const clientResult = await db.query(
+        `SELECT uc.id as idusuario, uc.username, 'cliente' as rol,
+                p.id as idpersona, p.nombres, p.apellidos
+         FROM usuarios_clientes uc
+         INNER JOIN personas p ON uc.persona_id = p.id
+         WHERE uc.id = $1 AND COALESCE(uc.estado, 1) = 1`,
+        [decoded.id]
+      );
+
       if (clientResult.rows.length === 0) {
         return res.status(401).json({
           success: false,
           message: "User not found",
         });
       }
-      
+
       user = clientResult.rows[0];
-      user.userType = 'cliente';
-      
-      // Para clientes, buscar datos de persona basado en el username
-      const personaQuery = `
-        SELECT 
-          p.id as idpersona,
-          p.nombres,
-          p.apellidos
-        FROM personas p
-        WHERE CONCAT(LOWER(p.nombres), '.', LOWER(p.apellidos)) = LOWER($1)
-        OR CONCAT(LOWER(SPLIT_PART(p.nombres, ' ', 1)), '.', LOWER(p.apellidos)) = LOWER($1)
-      `;
-      
-      const personaResult = await db.query(personaQuery, [user.username]);
-      
-      if (personaResult.rows.length > 0) {
-        user.idpersona = personaResult.rows[0].idpersona;
-        user.nombres = personaResult.rows[0].nombres;
-        user.apellidos = personaResult.rows[0].apellidos;
-      }
+      user.userType = "cliente";
     } else {
+      const userResult = await db.query(userQuery, [decoded.id]);
+
+      if (
+        userResult.rows.length === 0 ||
+        (userResult.rows[0].rol !== "admin" &&
+          userResult.rows[0].idsucursal &&
+          userResult.rows[0].estado_sucursal !== 1)
+      ) {
+        return res.status(401).json({
+          success: false,
+          message: "User not found",
+        });
+      }
+
       user = userResult.rows[0];
+      delete user.estado_sucursal;
       user.userType = 'empleado';
       
       // OBTENER HORARIOS DESDE LA NUEVA TABLA horarios_empleado PARA EMPLEADOS
@@ -146,6 +145,18 @@ const authenticate = async (req, res, next) => {
     next();
   } catch (error) {
     console.error("Authentication error:", error);
+
+    const errorDeToken = [
+      "TokenExpiredError",
+      "JsonWebTokenError",
+      "NotBeforeError",
+    ].includes(error.name);
+    if (!errorDeToken) {
+      return res.status(503).json({
+        success: false,
+        message: "No se pudo validar la sesión. Intenta de nuevo.",
+      });
+    }
 
     let errorMessage = "Authentication failed";
     if (error.name === "TokenExpiredError") {

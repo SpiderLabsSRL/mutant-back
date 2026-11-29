@@ -27,7 +27,6 @@ class UneteAhoraController {
       console.error("Error en buscarUsuarioPorCI:", error);
       res.status(500).json({
         error: "Error al buscar usuario",
-        detalles: error.message,
       });
     }
   }
@@ -55,6 +54,14 @@ class UneteAhoraController {
         });
       }
 
+      const largos = { ci: 20, nombre: 100, apellido: 100, celular: 20 };
+      for (const [campo, max] of Object.entries(largos)) {
+        const valor = usuarioData[campo];
+        if (typeof valor !== "string" || valor.trim().length > max) {
+          return res.status(400).json({ error: `El campo ${campo} no es válido` });
+        }
+      }
+
       // Validar formato de fecha SOLO si fue proporcionada
       if (usuarioData.fechaNacimiento && usuarioData.fechaNacimiento.trim() !== "") {
         const fechaRegex = /^\d{4}-\d{2}-\d{2}$/;
@@ -71,7 +78,6 @@ class UneteAhoraController {
       console.error("Error en registrarUsuario:", error);
       res.status(500).json({
         error: "Error al registrar usuario",
-        detalles: error.message,
       });
     }
   }

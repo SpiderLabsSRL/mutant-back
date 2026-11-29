@@ -8,7 +8,6 @@ const changePassword = async (userId, currentPassword, newPassword) => {
   try {
     await client.query("BEGIN");
 
-    console.log(`Changing password for user ID: ${userId}`); // Debug
 
     // 1. Obtener la contraseña actual del usuario
     const userQuery = `
@@ -21,7 +20,6 @@ const changePassword = async (userId, currentPassword, newPassword) => {
 
     const userResult = await client.query(userQuery, [userId]);
 
-    console.log("User found:", userResult.rows.length); // Debug
 
     if (userResult.rows.length === 0) {
       return {
@@ -31,7 +29,6 @@ const changePassword = async (userId, currentPassword, newPassword) => {
     }
 
     const user = userResult.rows[0];
-    console.log("User data:", user); // Debug
 
     // 2. Verificar la contraseña actual
     const passwordMatch = await bcrypt.compare(
@@ -39,7 +36,6 @@ const changePassword = async (userId, currentPassword, newPassword) => {
       user.password_hash,
     );
 
-    console.log("Password match:", passwordMatch); // Debug
 
     if (!passwordMatch) {
       return {
@@ -67,9 +63,10 @@ const changePassword = async (userId, currentPassword, newPassword) => {
       userId,
     ]);
 
-    console.log("Password updated successfully"); // Debug
 
-    // 6. Registrar el cambio en un log
+    await client.query("COMMIT");
+
+    // 6. (fuera de la transacción) Registrar el cambio en un log
     try {
       await client.query(`
         CREATE TABLE IF NOT EXISTS cambios_password (
@@ -91,8 +88,6 @@ const changePassword = async (userId, currentPassword, newPassword) => {
     } catch (logError) {
       console.log("Log table error (non-critical):", logError.message);
     }
-
-    await client.query("COMMIT");
 
     return {
       success: true,

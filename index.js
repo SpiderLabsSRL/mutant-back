@@ -2,30 +2,44 @@ const express = require("express");
 const cors = require("cors");
 const { connectDB } = require("./db");
 const {
+  soloStaff,
+  soloAdmin,
+  identidadDelToken,
+  sucursalPermitida,
+  limitar,
+  cabecerasSeguras,
+} = require("./src/middleware/seguridad");
+const {
   startInscripcionesCron,
 } = require("./src/jobs/updateInscripcionesEstados");
 
 const app = express();
 
-const allowedOrigins = [
+// Render/Netlify: un proxy delante, para que req.ip sea la IP real
+app.set("trust proxy", 1);
+app.disable("x-powered-by");
+app.use(cabecerasSeguras);
+
+// Orígenes exactos. Se pueden agregar más con CORS_ORIGINS (separados por coma)
+const allowedOrigins = new Set([
   "http://localhost:8080",
   "https://mutantgym.netlify.app",
-  "mutantgym.spiderlabsystems.com",
+  "https://mutantgym.spiderlabsystems.com",
   "https://mutant-back.onrender.com",
   "https://gym-back-zbsh.onrender.com",
   "https://spiderlabsgym.netlify.app",
-];
+  ...(process.env.CORS_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean),
+]);
 
 // Opciones de configuración CORS
 const corsOptions = {
   origin: function (origin, callback) {
     if (!origin) return callback(null, true);
 
-    if (
-      allowedOrigins.some((allowedOrigin) =>
-        origin.includes(allowedOrigin.replace(/https?:\/\//, "")),
-      )
-    ) {
+    if (allowedOrigins.has(origin)) {
       return callback(null, true);
     }
 
@@ -71,27 +85,41 @@ const zumbaRoutes = require("./src/routes/zumbaRoutes");
 const sucursalesRoutes = require("./src/routes/sucursalesroutes");
 
 
-// ✅ CONFIGURACIÓN CORREGIDA: Usar las rutas SIN duplicar middleware
-app.use("/api/reminders", remindersRoutes);
+// Operación diaria: admin o recepción, con identidad y sucursal del token
+const operacion = [...soloStaff, identidadDelToken, sucursalPermitida];
+
+// Públicas: login, suscripcion, unete-ahora y las lecturas de planes/tienda.
+// members, products, sales y sucursales validan el token en su propio router.
+app.use("/api/reminders", soloStaff, remindersRoutes);
 app.use("/api/login", loginRoutes);
 app.use("/api/members", membersListRoutes);
 app.use("/api/products", ProductRoutes);
-app.use("/api/employees", EmployeeRoutes);
-app.use("/api/cash", cashRoutes);
-app.use("/api/services", servicesRoutes);
-app.use("/api/reports", ReportsRoutes);
-app.use("/api/access", AccessRoutes);
-app.use("/api/inscription", RegisterMemberRoutes);
+app.use("/api/employees", soloAdmin, EmployeeRoutes);
+app.use("/api/cash", soloAdmin, cashRoutes);
+app.use("/api/services", soloAdmin, servicesRoutes);
+app.use("/api/reports", soloAdmin, ReportsRoutes);
+app.use("/api/access", operacion, AccessRoutes);
+app.use("/api/inscription", operacion, RegisterMemberRoutes);
 app.use("/api/sales", salesControlRoutes);
+app.use("/api/transactions", operacion);
 app.use("/api", newtransactionRoutes);
-app.use("/api/sell-products", sellProductsRoutes);
+app.use("/api/sell-products", operacion, sellProductsRoutes);
 app.use("/api/suscripcion", suscripcionRoutes);
-app.use("/api/pendientes", pendientesRoutes);
-app.use("/api/unete-ahora", UneteAhoraRoutes);
+app.use("/api/pendientes", operacion, pendientesRoutes);
+// Público (landing): limitado para que no se pueda recorrer la lista de CI
+app.use(
+  "/api/unete-ahora",
+  limitar({
+    max: 20,
+    ventanaMs: 15 * 60 * 1000,
+    mensaje: "Demasiadas consultas. Intenta de nuevo en unos minutos.",
+  }),
+  UneteAhoraRoutes,
+);
 app.use("/api/planes", Planes);
-app.use("/api/password", sidebarPasswordRoutes);
-app.use("/api/cupones", cuponesRoutes);
-app.use("/api/zumba", zumbaRoutes);
+app.use("/api/password", soloStaff, sidebarPasswordRoutes);
+app.use("/api/cupones", soloAdmin, cuponesRoutes);
+app.use("/api/zumba", operacion, zumbaRoutes);
 app.use("/api/sucursales", sucursalesRoutes);
 
 // Manejador de errores global
@@ -115,6 +143,9 @@ app.use("*", (req, res) => {
 // Iniciar el servidor
 const startServer = async () => {
   try {
+    if (!process.env.JWT_SECRET) {
+      throw new Error("Falta JWT_SECRET en las variables de entorno");
+    }
     await connectDB();
     const PORT = process.env.PORT || 5000;
     app.listen(PORT, () => {

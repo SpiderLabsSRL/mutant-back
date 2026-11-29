@@ -2,6 +2,7 @@ const { query, pool } = require("../../db");
 const {
   registrarCobroEnCaja,
   splitMontoPorMetodo,
+  round2,
 } = require("../utils/cajaMovimientos");
 
 // ============================================
@@ -835,6 +836,33 @@ exports.registerMember = async (registrationData) => {
     const subtotal = serviciosInfo.reduce((sum, s) => {
       return sum + Number(s.precio);
     }, 0);
+
+    // El total sale del precio real de los servicios menos el descuento
+    const totalInscripcion = round2(registrationData.total);
+    const descuentoInscripcion = round2(registrationData.descuento || 0);
+    if (
+      descuentoInscripcion < 0 ||
+      totalInscripcion < 0 ||
+      Math.abs(
+        Math.max(0, subtotal - descuentoInscripcion) - totalInscripcion
+      ) > 0.01
+    ) {
+      throw new Error(
+        "El total no coincide con los precios actuales. Recarga la página."
+      );
+    }
+    if (!["efectivo", "qr", "mixto"].includes(registrationData.formaPago)) {
+      throw new Error("Forma de pago inválida");
+    }
+    if (registrationData.pagoPlazos) {
+      const entregado = round2(registrationData.montoEntregado || 0);
+      if (entregado < 0 || entregado > totalInscripcion) {
+        throw new Error("El monto entregado no es válido");
+      }
+      // El saldo se calcula aquí: si lo manda el navegador, se podía
+      // registrar una deuda menor a la real
+      registrationData.montoPendiente = round2(totalInscripcion - entregado);
+    }
 
     // ============================================
     // 10. Crear venta

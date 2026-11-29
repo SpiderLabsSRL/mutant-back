@@ -1,6 +1,9 @@
 const express = require("express");
 const router = express.Router();
+const { paramSucursal } = require("../middleware/seguridad");
 const remindersController = require("../controllers/reminderscontroller");
+
+router.param("sucursalId", paramSucursal);
 
 // Rutas para recordatorios
 router.get("/new-members/:sucursalId", remindersController.getNewMembers);

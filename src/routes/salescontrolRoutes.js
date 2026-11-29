@@ -2,9 +2,9 @@
 const express = require("express");
 const router = express.Router();
 const salesController = require("../controllers/salescontrolController");
-const { authenticate } = require("../middleware/loginmiddleware");
+const { authenticate, authorize } = require("../middleware/loginmiddleware");
 
-router.use(authenticate);
+router.use(authenticate, authorize(["admin", "recepcionista"]));
 
 // ⚠️ Rutas específicas ANTES de las dinámicas
 router.get("/totals", salesController.getTotals);

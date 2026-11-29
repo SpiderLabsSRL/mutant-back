@@ -123,6 +123,7 @@ const validateCoupon = async (req, res) => {
 // ============================================
 const processSale = async (req, res) => {
   const startedAt = Date.now();
+  let candadoPropio = false;
 
   try {
     const userId = parseInt(req.query.userId);
@@ -167,6 +168,7 @@ const processSale = async (req, res) => {
     }
 
     salesInFlight.set(userId, Date.now());
+    candadoPropio = true;
 
     console.log("[processSale] INICIO", {
       startedAt,
@@ -233,7 +235,7 @@ const processSale = async (req, res) => {
     });
   } finally {
     const userId = parseInt(req.query.userId);
-    if (!isNaN(userId)) {
+    if (candadoPropio && !isNaN(userId)) {
       salesInFlight.delete(userId);
     }
   }

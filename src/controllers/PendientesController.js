@@ -44,7 +44,10 @@ exports.cancelarPagoPendiente = async (req, res) => {
   try {
     const { pagoId } = req.params;
     
-    const result = await PendientesService.cancelarPagoPendiente(pagoId);
+    const result = await PendientesService.cancelarPagoPendiente(
+      pagoId,
+      req.user.rol === "admin" ? null : req.user.idsucursal
+    );
     res.json(result);
   } catch (error) {
     console.error("Error in cancelarPagoPendiente:", error);

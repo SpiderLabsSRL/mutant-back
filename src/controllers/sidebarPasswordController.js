@@ -3,26 +3,27 @@ const passwordService = require("../services/sidebarPasswordService");
 
 const changePassword = async (req, res) => {
   try {
-    const { currentPassword, newPassword, userId } = req.body;
-
-    console.log("Received password change request:", {
-      userId,
-      currentPassword,
-      newPassword,
-    });
+    const { currentPassword, newPassword } = req.body;
+    // Siempre la cuenta de la sesión, nunca un id enviado por el navegador
+    const userId = req.user.idusuario;
 
     // Validaciones
-    if (!currentPassword || !newPassword || !userId) {
+    if (
+      typeof currentPassword !== "string" ||
+      typeof newPassword !== "string" ||
+      !currentPassword ||
+      !newPassword
+    ) {
       return res.status(400).json({
         success: false,
         message: "Todos los campos son obligatorios",
       });
     }
 
-    if (newPassword.length < 4) {
+    if (newPassword.length < 8) {
       return res.status(400).json({
         success: false,
-        message: "La nueva contraseña debe tener al menos 4 caracteres",
+        message: "La nueva contraseña debe tener al menos 8 caracteres",
       });
     }
 

@@ -78,6 +78,21 @@ exports.registrarPago = async (pagoId, pagoData) => {
     const montoTotalActual = parseFloat(monto_total);
     const montoPagadoNuevo = round2(parseFloat(pagoData.montoPagado));
 
+    if (!["efectivo", "qr", "mixto"].includes(pagoData.formaPago)) {
+      throw new Error("Forma de pago inválida");
+    }
+
+    const deudaSucursal = await client.query(
+      `SELECT sucursal_id FROM ventas_servicios WHERE id = $1`,
+      [venta_servicio_id]
+    );
+    if (
+      deudaSucursal.rows.length > 0 &&
+      Number(deudaSucursal.rows[0].sucursal_id) !== Number(pagoData.sucursalId)
+    ) {
+      throw new Error("La deuda pertenece a otra sucursal");
+    }
+
     if (!(montoPagadoNuevo > 0)) {
       throw new Error("El monto pagado debe ser mayor a 0");
     }
@@ -206,16 +221,19 @@ exports.registrarPago = async (pagoId, pagoData) => {
 // ============================================
 // CANCELAR PAGO PENDIENTE
 // ============================================
-exports.cancelarPagoPendiente = async (pagoId) => {
+exports.cancelarPagoPendiente = async (pagoId, sucursalPermitida = null) => {
   const client = await pool.connect();
   
   try {
     await client.query('BEGIN');
     
     const pagoExistente = await client.query(`
-      SELECT id FROM pagos_pendientes 
-      WHERE id = $1 AND estado = 'pendiente'
-    `, [pagoId]);
+      SELECT pp.id FROM pagos_pendientes pp
+      INNER JOIN ventas_servicios vs ON vs.id = pp.venta_servicio_id
+      WHERE pp.id = $1 AND pp.estado = 'pendiente'
+        AND ($2::int IS NULL OR vs.sucursal_id = $2::int)
+      FOR UPDATE OF pp
+    `, [pagoId, sucursalPermitida]);
     
     if (pagoExistente.rows.length === 0) {
       throw new Error("Pago pendiente no encontrado o ya no está pendiente");

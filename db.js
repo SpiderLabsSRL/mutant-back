@@ -9,6 +9,11 @@ const pool = new Pool({
   port: process.env.DB_PORT,
 });
 
+// Sin esto, un corte de una conexión inactiva tumba todo el servidor
+pool.on("error", (error) => {
+  console.error("Error en conexión inactiva de PostgreSQL:", error.message);
+});
+
 // Función para ejecutar consultas
 const query = async (text, params) => {
   try {
@@ -26,7 +31,8 @@ const query = async (text, params) => {
 // Conexión a la base de datos
 const connectDB = async () => {
   try {
-    await pool.connect();
+    // query() devuelve la conexión al pool (connect() la dejaba tomada)
+    await pool.query("SELECT 1");
     console.log("PostgreSQL conectado correctamente 🚀");
     return pool;
   } catch (error) {

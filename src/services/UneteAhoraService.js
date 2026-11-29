@@ -1,5 +1,8 @@
 const { query, pool } = require("../../db");
 
+const inicial = (texto) =>
+  texto ? `${String(texto).trim().charAt(0)}.` : "";
+
 class UneteAhoraService {
   // Buscar usuario por CI
   static async buscarUsuarioPorCI(ci) {
@@ -41,12 +44,10 @@ class UneteAhoraService {
 
       if (todasInscripciones.length === 0) {
         return {
-          id: persona.id,
+          // Ruta pública: solo lo necesario para ver el estado de la membresía
           ci: persona.ci,
           nombre: persona.nombres,
-          apellido: persona.apellidos,
-          celular: persona.telefono || "",
-          fechaNacimiento: persona.fecha_nacimiento,
+          apellido: inicial(persona.apellidos),
           inscripciones: [],
           tieneInscripcionActiva: false,
           ultimasInscripciones: [],
@@ -97,12 +98,10 @@ class UneteAhoraService {
       });
 
       return {
-        id: persona.id,
+        // Ruta pública: solo lo necesario para ver el estado de la membresía
         ci: persona.ci,
         nombre: persona.nombres,
-        apellido: persona.apellidos,
-        celular: persona.telefono || "",
-        fechaNacimiento: persona.fecha_nacimiento,
+        apellido: inicial(persona.apellidos),
         inscripciones: todasInscripciones,
         tieneInscripcionActiva: tieneInscripcionActiva,
         ultimasInscripciones: inscripcionesConEstado,
@@ -175,31 +174,17 @@ class UneteAhoraService {
         const persona = personaExistente.rows[0];
 
         if (persona.estado === 1) {
-          // Si la fecha no está presente, mantener la existente o usar null
-          const fechaNacimiento = data.fechaNacimiento && data.fechaNacimiento.trim() !== "" 
-            ? data.fechaNacimiento 
-            : null;
-
-          await client.query(
-            `UPDATE personas 
-             SET nombres = $1, apellidos = $2, telefono = $3, 
-                 fecha_nacimiento = COALESCE($4, fecha_nacimiento), estado = 0
-             WHERE id = $5`,
-            [
-              data.nombre,
-              data.apellido,
-              data.celular,
-              fechaNacimiento,
-              persona.id,
-            ],
-          );
+          // Sin login solo se reactiva: los datos de una persona que ya existe
+          // los cambia recepción, no quien conozca su CI.
+          await client.query(`UPDATE personas SET estado = 0 WHERE id = $1`, [
+            persona.id,
+          ]);
 
           await client.query("COMMIT");
 
           return {
             success: true,
             mensaje: "Usuario reactivado exitosamente",
-            usuarioId: persona.id,
           };
         } else {
           await client.query("ROLLBACK");
@@ -215,7 +200,7 @@ class UneteAhoraService {
         ? data.fechaNacimiento 
         : null;
 
-      const personaResult = await client.query(
+      await client.query(
         `INSERT INTO personas (nombres, apellidos, ci, telefono, fecha_nacimiento, estado)
          VALUES ($1, $2, $3, $4, $5, 0)
          RETURNING id`,
@@ -228,14 +213,11 @@ class UneteAhoraService {
         ],
       );
 
-      const personaId = personaResult.rows[0].id;
-
       await client.query("COMMIT");
 
       return {
         success: true,
         mensaje: "Usuario registrado exitosamente",
-        usuarioId: personaId,
       };
     } catch (error) {
       await client.query("ROLLBACK");

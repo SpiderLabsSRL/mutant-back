@@ -3,7 +3,6 @@ const router = express.Router();
 const membersListController = require("../controllers/memberslistcontroller");
 const { authenticate, authorize } = require("../middleware/loginmiddleware");
 
-router.get("/test", membersListController.testRoute);
 
 router.use(authenticate);
 

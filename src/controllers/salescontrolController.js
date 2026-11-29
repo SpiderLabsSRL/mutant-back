@@ -308,6 +308,24 @@ const getSaleDetails = async (req, res) => {
         .json({ error: "ID y tipo de venta son requeridos" });
     }
 
+    if (!/^\d+$/.test(id) || !["producto", "servicio"].includes(type)) {
+      return res.status(400).json({ error: "Datos de la venta inválidos" });
+    }
+
+    // Recepción solo puede ver el detalle de sus propias ventas, igual que
+    // en el listado
+    if (normalizeRol(req.user?.rol) !== "admin") {
+      const tabla =
+        type === "producto" ? "ventas_productos" : "ventas_servicios";
+      const propia = await query(
+        `SELECT 1 FROM ${tabla} WHERE id = $1::int AND empleado_id = $2::int`,
+        [id, req.user.idempleado]
+      );
+      if (propia.rows.length === 0) {
+        return res.status(404).json({ error: "Venta no encontrada" });
+      }
+    }
+
     const details = await salesService.getSaleDetails(id, type);
     res.json(details);
   } catch (error) {

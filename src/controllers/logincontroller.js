@@ -5,7 +5,12 @@ const login = async (req, res) => {
   try {
     const { username, password } = req.body;
 
-    if (!username || !password) {
+    if (
+      typeof username !== "string" ||
+      typeof password !== "string" ||
+      !username ||
+      !password
+    ) {
       return res.status(400).json({
         success: false,
         message: "Usuario y contraseña son requeridos",
@@ -79,9 +84,15 @@ const login = async (req, res) => {
     });
   } catch (error) {
     console.error("Error en login:", error);
-    res.status(401).json({
+    // Un error de base de datos no debe mostrarse tal cual al navegador
+    const esperado = [
+      "Usuario o contraseña incorrectos",
+      "Usuario inactivo",
+      "Sucursal Inactiva",
+    ].includes(error.message);
+    res.status(esperado ? 401 : 500).json({
       success: false,
-      message: error.message,
+      message: esperado ? error.message : "No se pudo iniciar sesión",
       error: process.env.NODE_ENV === "development" ? error.message : undefined,
     });
   }

@@ -2,10 +2,16 @@
 const { query } = require("../../db");
 const bcrypt = require("bcrypt");
 
+const HASH_FALSO = bcrypt.hashSync("usuario-inexistente", 10);
+
+const verificarPassword = async (password, hash) => {
+  if (!(await bcrypt.compare(password, hash))) {
+    throw new Error("Usuario o contraseña incorrectos");
+  }
+};
+
 const authenticateUser = async (username, password) => {
   try {
-    console.log(`Autenticando usuario: ${username}`);
-
     // Primero buscar en usuarios (empleados)
     let result = await query(
       `SELECT 
@@ -14,13 +20,14 @@ const authenticateUser = async (username, password) => {
         u.password_hash as password,
         e.id as idempleado,
         e.rol,
-        e.estado as estado_empleado,
+        LEAST(CASE WHEN e.estado = 1 THEN 1 ELSE 0 END,
+              CASE WHEN COALESCE(u.estado, 1) = 1 THEN 1 ELSE 0 END) as estado_empleado,
         e.sucursal_id as idsucursal,
         p.id as idpersona,
         p.nombres,
         p.apellidos,
         ec.caja_id as idcaja,
-        s.nombre as sucursalNombre,
+        s.nombre as "sucursalNombre",
         s.estado as estado_sucursal
       FROM usuarios u
       INNER JOIN empleados e ON u.empleado_id = e.id
@@ -44,21 +51,26 @@ const authenticateUser = async (username, password) => {
           password_hash as password,
           'cliente' as rol,
           1 as estado_empleado
-        FROM usuarios_clientes 
-        WHERE username = $1`,
+        FROM usuarios_clientes
+        WHERE username = $1 AND COALESCE(estado, 1) = 1`,
         [username]
       );
 
       if (result.rows.length === 0) {
-        console.log("Usuario no encontrado");
-        throw new Error("Usuario no encontrado");
+        // Mismo mensaje y mismo tiempo que con contraseña incorrecta, para
+        // que no se pueda averiguar qué usuarios existen
+        await bcrypt.compare(password, HASH_FALSO);
+        throw new Error("Usuario o contraseña incorrectos");
       }
 
       user = result.rows[0];
       user.userType = 'cliente';
+      await verificarPassword(password, user.password);
     } else {
       user = result.rows[0];
       user.userType = 'empleado';
+
+      await verificarPassword(password, user.password);
 
       // 🔥 VALIDACIÓN: Sucursal inactiva (solo para empleados que NO son admin)
       // Los admins pueden iniciar sesión sin importar el estado de su sucursal
@@ -100,13 +112,6 @@ const authenticateUser = async (username, password) => {
     // Verificar si el usuario está inactivo (solo para empleados)
     if (user.userType === 'empleado' && user.estado_empleado !== 1) {
       throw new Error("Usuario inactivo");
-    }
-
-    // Verificar contraseña
-    const isMatch = await bcrypt.compare(password, user.password);
-
-    if (!isMatch) {
-      throw new Error("Contraseña incorrecta");
     }
 
     // Eliminar la contraseña y campos internos del objeto de retorno

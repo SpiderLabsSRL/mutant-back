@@ -167,8 +167,10 @@ exports.getAssignedCashRegister = async (idUsuario, sucursalId) => {
     // ============================================
     if (rol === "admin") {
       // Sucursal a usar: la que venga del frontend, o la del empleado, o la 1
-      const sucursalFinal =
-        Number(sucursalId) || Number(sucursalEmpleado) || 1;
+      const sucursalFinal = Number(sucursalId);
+      if (!sucursalFinal) {
+        throw new Error("Selecciona la sucursal en la que vas a trabajar");
+      }
 
       // 1) Buscar si el admin tiene una caja ABIERTA en esa sucursal.
       //    Se entiende "abierta por él" si el último movimiento de caja
