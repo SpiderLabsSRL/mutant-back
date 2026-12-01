@@ -109,7 +109,7 @@ exports.getAvailableCoupons = async (req, res) => {
 };
 
 // ============================================
-// REGISTRAR MIEMBRO 
+// REGISTRAR MIEMBRO
 // ============================================
 exports.registerMember = async (req, res) => {
   try {
@@ -118,6 +118,10 @@ exports.registerMember = async (req, res) => {
     res.json(result);
   } catch (error) {
     console.error("Error in registerMember:", error);
+
+    if (error.code === "POSIBLE_DUPLICADO") {
+      return res.status(409).json({ code: error.code, message: error.message, duplicados: error.duplicados });
+    }
 
     if (error.message === "La persona ya existe") {
       return res.status(409).json({
@@ -202,6 +206,9 @@ exports.createPersonQuick = async (req, res) => {
     const result = await RegisterMemberService.createPersonQuick(req.body);
     res.json(result);
   } catch (error) {
+    if (error.code === "POSIBLE_DUPLICADO") {
+      return res.status(409).json({ code: error.code, message: error.message, duplicados: error.duplicados });
+    }
     console.error("Error in createPersonQuick:", error);
     res.status(400).json({ message: error.message });
   }

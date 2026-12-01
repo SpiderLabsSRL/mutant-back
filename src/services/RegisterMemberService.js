@@ -89,8 +89,16 @@ exports.getServicesByBranch = async (sucursalId) => {
     FROM servicios s
     INNER JOIN servicio_sucursal ss ON s.id = ss.servicio_id
     LEFT JOIN tipos_servicio ts ON s.tipo_servicio_id = ts.id
+    LEFT JOIN (
+      SELECT i.servicio_id, COUNT(DISTINCT v.id) AS ventas
+      FROM ventas_servicios v
+      INNER JOIN detalle_venta_servicios d ON d.venta_servicio_id = v.id
+      INNER JOIN inscripciones i ON i.id = d.inscripcion_id
+      WHERE v.sucursal_id = $1
+      GROUP BY i.servicio_id
+    ) popularidad ON popularidad.servicio_id = s.id
     WHERE ss.sucursal_id = $1 AND s.estado = $2 AND ss.disponible = true
-    ORDER BY s.nombre
+    ORDER BY COALESCE(popularidad.ventas, 0) DESC, s.nombre ASC, s.id ASC
   `,
     [sucursalId, ESTADO.servicios]
   );
@@ -404,6 +412,9 @@ exports.registerMember = async (registrationData) => {
     // 1. Resolver personas
     // ============================================
     const personaIds = [];
+    if (registrationData.personas.some((p) => !(p.personaId && Number(p.personaId) > 0))) {
+      await client.query("LOCK TABLE personas IN SHARE ROW EXCLUSIVE MODE");
+    }
 
     for (const p of registrationData.personas) {
       let personaId =
@@ -418,6 +429,8 @@ exports.registerMember = async (registrationData) => {
         if (existing.rows.length > 0) {
           personaId = existing.rows[0].id;
         } else {
+          const duplicados = await buscarPosiblesDuplicados(client, p);
+          if (duplicados.length > 0) throw errorPosibleDuplicado(duplicados);
           const fechaNac = p.fechaNacimiento
             ? toYMD(p.fechaNacimiento)
             : null;
@@ -1149,38 +1162,119 @@ exports.hasFingerprint = async (personaId) => {
 // ============================================
 // CREAR PERSONA RÁPIDAMENTE (sin inscripción)
 // ============================================
-exports.createPersonQuick = async (personData) => {
-  const { nombres, apellidos, ci, telefono, fechaNacimiento } = personData;
+// Normalizar datos para comparar, sin alterar los valores guardados.
+function normalizarTexto(valor) {
+  return String(valor ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
+}
+function normalizarCI(valor) {
+  return String(valor ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+function normalizarTelefono(valor) {
+  const digits = String(valor ?? "").replace(/\D/g, "");
+  return digits.length === 11 && digits.startsWith("591") ? digits.slice(3) : digits;
+}
+// Distancia de edición con transposición adyacente (ej. 12345 / 13245).
+function distanciaEdicion(a, b) {
+  if (a === b) return 0;
+  if (!a.length || !b.length) return Math.max(a.length, b.length);
+  let anteriorAnterior = null;
+  let anterior = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const actual = [i];
+    for (let j = 1; j <= b.length; j++) {
+      actual[j] = Math.min(anterior[j] + 1, actual[j - 1] + 1,
+        anterior[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        actual[j] = Math.min(actual[j], anteriorAnterior[j - 2] + 1);
+      }
+    }
+    anteriorAnterior = anterior;
+    anterior = actual;
+  }
+  return anterior[b.length];
+}
+function similitud(a, b) {
+  if (!a || !b) return 0;
+  return 1 - distanciaEdicion(a, b) / Math.max(a.length, b.length);
+}
+function identificadorSimilar(a, b, minimo) {
+  return a.length >= minimo && b.length >= minimo && Math.abs(a.length - b.length) <= 1 && distanciaEdicion(a, b) === 1;
+}
+function coincidenciasPersona(datos, persona) {
+  const ci = normalizarCI(datos.ci), otroCI = normalizarCI(persona.ci);
+  const tel = normalizarTelefono(datos.telefono), otroTel = normalizarTelefono(persona.telefono);
+  const nombres = normalizarTexto(datos.nombres), otrosNombres = normalizarTexto(persona.nombres);
+  const apellidos = normalizarTexto(datos.apellidos), otrosApellidos = normalizarTexto(persona.apellidos);
+  const motivos = [];
+  let puntuacion = 0;
+  const ciExacto = !!ci && ci === otroCI;
+  if (ciExacto) { motivos.push("CI idéntico"); puntuacion += 100; }
+  else if (identificadorSimilar(ci, otroCI, 6)) { motivos.push("CI muy similar"); puntuacion += 45; }
+  if (tel.length >= 7 && tel === otroTel) { motivos.push("Teléfono idéntico"); puntuacion += 65; }
+  else if (identificadorSimilar(tel, otroTel, 7)) { motivos.push("Teléfono muy similar"); puntuacion += 35; }
+  const nombreCompleto = `${nombres} ${apellidos}`.trim();
+  const otroCompleto = `${otrosNombres} ${otrosApellidos}`.trim();
+  const tokens = (v) => v.split(" ").sort().join(" ");
+  const sn = similitud(nombres, otrosNombres), sa = similitud(apellidos, otrosApellidos);
+  const sc = Math.max(similitud(nombreCompleto, otroCompleto), similitud(tokens(nombreCompleto), tokens(otroCompleto)));
+  // Evitar que un nombre o apellido común, aislado, dispare cientos de alertas.
+  if (nombres && apellidos && otrosNombres && otrosApellidos && (sc >= 0.82 || (sn >= 0.72 && sa >= 0.72))) {
+    motivos.push(sc === 1 ? "Nombre completo coincidente" : "Nombres y apellidos similares"); puntuacion += Math.round(sc * 50);
+  } else if ((nombres.length >= 10 && otrosNombres.length >= 10 && sn >= 0.90) || (apellidos.length >= 10 && otrosApellidos.length >= 10 && sa >= 0.90)) {
+    motivos.push("Nombre o apellido distintivo similar"); puntuacion += 25;
+  }
+  return motivos.length ? { ...persona, motivos, ciExacto, puntuacion } : null;
+}
+async function buscarPosiblesDuplicados(client, datos) {
+  // Se revisan los clientes activos de todas las sucursales, como en la búsqueda actual.
+  const result = await client.query(
+    `SELECT id, nombres, apellidos, ci, telefono, fecha_nacimiento
+     FROM personas WHERE estado = $1`, [ESTADO.personas]
+  );
+  return result.rows.map((p) => coincidenciasPersona(datos, p)).filter(Boolean)
+    .sort((a, b) => Number(b.ciExacto) - Number(a.ciExacto) || b.puntuacion - a.puntuacion || Number(a.id) - Number(b.id))
+    .map(({ puntuacion, ...p }) => p);
+}
+function errorPosibleDuplicado(duplicados) {
+  const error = new Error("Posible duplicado: revisa los clientes existentes antes de crear uno nuevo.");
+  error.code = "POSIBLE_DUPLICADO";
+  error.duplicados = duplicados;
+  return error;
+}
 
-  if (!nombres || !apellidos || !ci) {
+exports.createPersonQuick = async (personData) => {
+  const { nombres, apellidos, ci, telefono, fechaNacimiento, confirmarDuplicadosIds } = personData;
+  if (![nombres, apellidos, ci].every((v) => typeof v === "string" && v.trim()) || !normalizarCI(ci)) {
     throw new Error("Nombres, apellidos y CI son obligatorios");
   }
+  if (telefono != null && typeof telefono !== "string") throw new Error("Teléfono inválido");
+  if ([nombres, apellidos, ci, telefono || ""].some((v) => v.length > 255)) throw new Error("Datos del cliente demasiado largos");
 
-  const existing = await query(
-    `SELECT id, nombres, apellidos, ci, telefono, fecha_nacimiento
-     FROM personas
-     WHERE ci = $1 AND estado = $2`,
-    [ci, ESTADO.personas]
-  );
-
-  if (existing.rows.length > 0) {
-    return {
-      alreadyExists: true,
-      persona: existing.rows[0],
-    };
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    // Serializa altas de personas mientras se comprueban duplicados y se inserta.
+    await client.query("LOCK TABLE personas IN SHARE ROW EXCLUSIVE MODE");
+    const duplicados = await buscarPosiblesDuplicados(client, personData);
+    const idsConfirmados = new Set(Array.isArray(confirmarDuplicadosIds) ? confirmarDuplicadosIds.map(String) : []);
+    const confirmacionValida = duplicados.length > 0 && duplicados.every((p) => idsConfirmados.has(String(p.id))) && idsConfirmados.size === duplicados.length;
+    if (duplicados.some((p) => p.ciExacto) || (duplicados.length > 0 && !confirmacionValida)) {
+      throw errorPosibleDuplicado(duplicados);
+    }
+    const fechaNac = fechaNacimiento ? toYMD(fechaNacimiento) : null;
+    const result = await client.query(
+      `INSERT INTO personas (nombres, apellidos, ci, telefono, fecha_nacimiento, estado)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       RETURNING id, nombres, apellidos, ci, telefono, fecha_nacimiento`,
+      [nombres, apellidos, ci, telefono || null, fechaNac, ESTADO.personas]
+    );
+    await client.query("COMMIT");
+    return { alreadyExists: false, persona: result.rows[0] };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
   }
-
-  const fechaNac = fechaNacimiento ? toYMD(fechaNacimiento) : null;
-
-  const result = await query(
-    `INSERT INTO personas (nombres, apellidos, ci, telefono, fecha_nacimiento, estado)
-     VALUES ($1, $2, $3, $4, $5, $6)
-     RETURNING id, nombres, apellidos, ci, telefono, fecha_nacimiento`,
-    [nombres, apellidos, ci, telefono || null, fechaNac, ESTADO.personas]
-  );
-
-  return {
-    alreadyExists: false,
-    persona: result.rows[0],
-  };
 };
