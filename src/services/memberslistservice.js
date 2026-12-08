@@ -28,7 +28,7 @@ function buildWhereConditions({
   }
 
   whereConditions.push(
-    `p.id NOT IN (SELECT persona_id FROM empleados WHERE estado = 1)`
+    `NOT EXISTS (SELECT 1 FROM empleados emp WHERE emp.persona_id = p.id AND emp.estado = 1)`
   );
 
   whereConditions.push(`p.estado = 0`);

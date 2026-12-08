@@ -68,7 +68,18 @@ const authenticate = async (req, res, next) => {
         p.apellidos,
         ec.caja_id as idcaja,
         s.nombre as "sucursalNombre",
-        s.estado as estado_sucursal
+        s.estado as estado_sucursal,
+        -- Horarios en la misma consulta: antes era una segunda ida a la
+        -- base en CADA petición de recepción (el admin no la hacía)
+        CASE WHEN e.rol = 'admin' THEN '[]'::json ELSE COALESCE(
+          (SELECT json_agg(json_build_object(
+                    'dia_semana', he.dia_semana,
+                    'hora_ingreso', he.hora_ingreso,
+                    'hora_salida', he.hora_salida
+                  ) ORDER BY he.dia_semana)
+             FROM horarios_empleado he
+            WHERE he.empleado_id = e.id),
+          '[]'::json) END as horarios
       FROM usuarios u
       INNER JOIN empleados e ON u.empleado_id = e.id
       INNER JOIN personas p ON e.persona_id = p.id
@@ -115,27 +126,15 @@ const authenticate = async (req, res, next) => {
       delete user.estado_sucursal;
       user.userType = 'empleado';
       
-      // OBTENER HORARIOS DESDE LA NUEVA TABLA horarios_empleado PARA EMPLEADOS
-      if (user.rol !== 'admin') {
-        const horariosQuery = `
-          SELECT dia_semana, hora_ingreso, hora_salida 
-          FROM horarios_empleado 
-          WHERE empleado_id = $1 
-          ORDER BY dia_semana
-        `;
-        
-        const horariosResult = await db.query(horariosQuery, [user.idempleado]);
-        user.horarios = horariosResult.rows;
-        
-        // Asignar horario principal (Lunes a Viernes) para compatibilidad
-        if (user.horarios && user.horarios.length > 0) {
-          const horarioPrincipal = user.horarios.find(h => h.dia_semana === 1) || user.horarios[0];
-          user.hora_ingreso = horarioPrincipal.hora_ingreso;
-          user.hora_salida = horarioPrincipal.hora_salida;
-        }
-      } else {
-        // Admin no necesita horarios
-        user.horarios = [];
+      // Horarios ya vienen en la consulta (admin: lista vacía)
+      user.horarios = user.horarios || [];
+
+      // Asignar horario principal (Lunes a Viernes) para compatibilidad
+      if (user.horarios.length > 0) {
+        const horarioPrincipal =
+          user.horarios.find((h) => h.dia_semana === 1) || user.horarios[0];
+        user.hora_ingreso = horarioPrincipal.hora_ingreso;
+        user.hora_salida = horarioPrincipal.hora_salida;
       }
     }
 

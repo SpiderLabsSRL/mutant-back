@@ -3,8 +3,18 @@ const membersListService = require("../services/memberslistservice");
 const { query } = require("../../db");
 
 async function resolveUserSucursalId(req) {
+  // El middleware de login ya trae la sucursal del empleado (idsucursal).
+  // Antes se buscaba "sucursal_id", que nunca existe, y se hacía otra
+  // consulta a la base en cada carga de la lista.
+  if (req.user?.idsucursal) {
+    return Number(req.user.idsucursal);
+  }
   if (req.user?.sucursal_id) {
     return Number(req.user.sucursal_id);
+  }
+  // Admin sin sucursal fija: no hace falta consultar
+  if (req.user?.rol === "admin" && req.user?.idempleado) {
+    return null;
   }
 
   const empleadoId = req.user?.idempleado || req.user?.empleado_id;

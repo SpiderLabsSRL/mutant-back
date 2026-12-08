@@ -64,10 +64,10 @@ const getAllProducts = async (sucursalId) => {
 
   if (sucursalId) {
     sql += `
-      AND p.id IN (
-        SELECT producto_id 
-        FROM producto_sucursal 
-        WHERE sucursal_id = $1
+      AND EXISTS (
+        SELECT 1
+        FROM producto_sucursal ps2
+        WHERE ps2.producto_id = p.id AND ps2.sucursal_id = $1
       )
     `;
     params.push(sucursalId);
