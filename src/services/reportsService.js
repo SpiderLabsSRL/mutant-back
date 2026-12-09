@@ -1688,7 +1688,8 @@ const obtenerMovimientosFechasInscripcion = async (
         TO_CHAR(mf.fecha_inicio_nueva, 'YYYY-MM-DD') as "fechaInicioNueva",
         TO_CHAR(mf.fecha_vencimiento_anterior, 'YYYY-MM-DD') as "fechaVencimientoAnterior",
         TO_CHAR(mf.fecha_vencimiento_nueva, 'YYYY-MM-DD') as "fechaVencimientoNueva",
-        COALESCE(mf.descripcion, '') as descripcion
+        COALESCE(mf.descripcion, '') as descripcion,
+        COALESCE(mf.motivo, '') as motivo
       FROM movimientos_fechas_inscripcion mf
       LEFT JOIN usuarios u ON mf.usuario_id = u.id
       LEFT JOIN empleados e ON u.empleado_id = e.id
@@ -1719,6 +1720,7 @@ const obtenerMovimientosFechasInscripcion = async (
       fechaVencimientoAnterior: row.fechaVencimientoAnterior,
       fechaVencimientoNueva: row.fechaVencimientoNueva,
       descripcion: row.descripcion,
+      motivo: row.motivo,
     }));
   } catch (error) {
     console.error("❌ Error obteniendo movimientos de fechas inscripción:", error);
