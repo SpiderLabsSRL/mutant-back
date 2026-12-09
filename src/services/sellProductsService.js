@@ -1,5 +1,6 @@
 // src/services/sellProductsService.js
 const { query, pool } = require("../../db");
+const { rutaImagen } = require("../utils/imagenes");
 const { registrarCobroEnCaja, round2 } = require("../utils/cajaMovimientos");
 
 // ============================================
@@ -8,28 +9,40 @@ const { registrarCobroEnCaja, round2 } = require("../utils/cajaMovimientos");
 //   y la caja abierta por él (o la primera caja de esa sucursal).
 // - Si es empleado normal, usa empleados.sucursal_id + empleado_caja.
 // ============================================
-const resolveUserContext = async (userId, sucursalId = null) => {
-  const userQuery = `
-    SELECT 
-      e.id as empleado_id,
-      e.rol,
-      e.sucursal_id as sucursal_empleado,
-      ec.caja_id as caja_empleado
-    FROM empleados e
-    JOIN usuarios u ON e.id = u.empleado_id
-    LEFT JOIN empleado_caja ec ON e.id = ec.empleado_id AND ec.estado = 1
-    WHERE u.id = $1
-    LIMIT 1
-  `;
+const resolveUserContext = async (userId, sucursalId = null, usuario = null) => {
+  // El usuario de la sesión ya trae empleado, rol, sucursal y caja
+  // (loginmiddleware): no hace falta volver a consultarlo.
+  const deSesion =
+    usuario && usuario.idempleado && Number(usuario.idusuario) === Number(userId);
+  let empleado_id, rol, sucursal_empleado, caja_empleado;
+  if (deSesion) {
+    empleado_id = usuario.idempleado;
+    rol = usuario.rol;
+    sucursal_empleado = usuario.idsucursal;
+    caja_empleado = usuario.idcaja;
+  } else {
+    const userQuery = `
+      SELECT 
+        e.id as empleado_id,
+        e.rol,
+        e.sucursal_id as sucursal_empleado,
+        ec.caja_id as caja_empleado
+      FROM empleados e
+      JOIN usuarios u ON e.id = u.empleado_id
+      LEFT JOIN empleado_caja ec ON e.id = ec.empleado_id AND ec.estado = 1
+      WHERE u.id = $1
+      LIMIT 1
+    `;
 
-  const userResult = await query(userQuery, [userId]);
+    const userResult = await query(userQuery, [userId]);
 
-  if (userResult.rows.length === 0) {
-    throw new Error("Usuario no encontrado o no es un empleado");
+    if (userResult.rows.length === 0) {
+      throw new Error("Usuario no encontrado o no es un empleado");
+    }
+
+    ({ empleado_id, rol, sucursal_empleado, caja_empleado } =
+      userResult.rows[0]);
   }
-
-  const { empleado_id, rol, sucursal_empleado, caja_empleado } =
-    userResult.rows[0];
 
   // 🔥 ADMIN: resolver sucursal y caja a partir de la sucursal elegida
   if (rol === "admin") {
@@ -38,49 +51,30 @@ const resolveUserContext = async (userId, sucursalId = null) => {
       throw new Error("Selecciona la sucursal en la que vas a trabajar");
     }
 
-    // 1) Buscar caja abierta por el admin en esa sucursal
-    const cajaAbiertaResult = await query(
+    // Caja abierta por el admin en esa sucursal o, si no tiene, la primera
+    // de la sucursal (la validación de "abierta" se hace luego). Una consulta.
+    const cajaResult = await query(
       `
       SELECT c.id
       FROM cajas c
       WHERE c.sucursal_id = $1
-        AND c.estado_caja = 'abierta'
-        AND (
-          SELECT mc.usuario_id
-          FROM movimientos_caja mc
-          WHERE mc.caja_id = c.id
-            AND mc.tipo IN ('apertura', 'cierre')
-          ORDER BY mc.fecha DESC, mc.id DESC
-          LIMIT 1
-        ) = $2
-      ORDER BY c.id ASC
+      ORDER BY
+        COALESCE(c.estado_caja = 'abierta' AND (
+            SELECT mc.usuario_id
+            FROM movimientos_caja mc
+            WHERE mc.caja_id = c.id
+              AND mc.tipo IN ('apertura', 'cierre')
+            ORDER BY mc.fecha DESC, mc.id DESC
+            LIMIT 1
+          ) = $2, false) DESC,
+        c.id ASC
       LIMIT 1
       `,
       [sucursalFinal, userId]
     );
 
-    let cajaId = null;
+    const cajaId = cajaResult.rows[0]?.id ?? null;
 
-    if (cajaAbiertaResult.rows.length > 0) {
-      cajaId = cajaAbiertaResult.rows[0].id;
-    } else {
-      // 2) Si no tiene abierta, tomar la primera caja de esa sucursal
-      //    (probablemente cerrada; la validación de "abierta" se hará luego).
-      const cajaSucursalResult = await query(
-        `
-        SELECT id
-        FROM cajas
-        WHERE sucursal_id = $1
-        ORDER BY id ASC
-        LIMIT 1
-        `,
-        [sucursalFinal]
-      );
-
-      if (cajaSucursalResult.rows.length > 0) {
-        cajaId = cajaSucursalResult.rows[0].id;
-      }
-    }
 
     return {
       empleado_id,
@@ -102,9 +96,9 @@ const resolveUserContext = async (userId, sucursalId = null) => {
 // ============================================
 // GET PRODUCTS
 // ============================================
-const getProducts = async (userId, sucursalId = null) => {
+const getProducts = async (userId, sucursalId = null, usuario = null) => {
   try {
-    const ctx = await resolveUserContext(userId, sucursalId);
+    const ctx = await resolveUserContext(userId, sucursalId, usuario);
     const { sucursal_id } = ctx;
 
     if (!sucursal_id) {
@@ -117,7 +111,7 @@ const getProducts = async (userId, sucursalId = null) => {
         p.nombre,
         p.precio_venta,
         p.codigo,
-        p.imagen,
+        CASE WHEN octet_length(p.imagen) > 16 THEN md5(p.imagen) END AS imagen_version,
         ps.stock,
         ps.stock_minimo,
         CASE WHEN ps.stock IS NULL THEN true ELSE false END as sin_stock
@@ -132,17 +126,6 @@ const getProducts = async (userId, sucursalId = null) => {
     const products = productsResult.rows.map((product) => {
       const stockValue = product.sin_stock ? 9999 : product.stock || 0;
 
-      let imagenDataUrl = null;
-      if (product.imagen) {
-        if (Buffer.isBuffer(product.imagen)) {
-          imagenDataUrl = `data:image/png;base64,${product.imagen.toString(
-            "base64"
-          )}`;
-        } else if (typeof product.imagen === "string") {
-          imagenDataUrl = product.imagen;
-        }
-      }
-
       return {
         idproducto: product.idproducto,
         nombre: product.nombre,
@@ -150,7 +133,7 @@ const getProducts = async (userId, sucursalId = null) => {
         stock: stockValue,
         sin_stock: product.sin_stock,
         codigo_barras: product.codigo || null,
-        imagen: imagenDataUrl,
+        imagen: rutaImagen(product.idproducto, product.imagen_version),
       };
     });
 
@@ -164,9 +147,9 @@ const getProducts = async (userId, sucursalId = null) => {
 // ============================================
 // GET CASH REGISTER STATUS
 // ============================================
-const getCashRegisterStatus = async (userId, sucursalId = null) => {
+const getCashRegisterStatus = async (userId, sucursalId = null, usuario = null) => {
   try {
-    const ctx = await resolveUserContext(userId, sucursalId);
+    const ctx = await resolveUserContext(userId, sucursalId, usuario);
     const { caja_id } = ctx;
 
     if (!caja_id) {
@@ -221,13 +204,13 @@ const getCashRegisterStatus = async (userId, sucursalId = null) => {
 // ============================================
 // VALIDATE COUPON
 // ============================================
-const validateCoupon = async (userId, codigo, sucursalId = null) => {
+const validateCoupon = async (userId, codigo, sucursalId = null, usuario = null) => {
   try {
     if (!codigo || !codigo.trim()) {
       throw new Error("Código de cupón requerido");
     }
 
-    const ctx = await resolveUserContext(userId, sucursalId);
+    const ctx = await resolveUserContext(userId, sucursalId, usuario);
     const { sucursal_id } = ctx;
 
     if (!sucursal_id) {
@@ -362,37 +345,28 @@ const processSale = async (userId, saleData, sucursalId = null) => {
         throw new Error("Selecciona la sucursal en la que vas a trabajar");
       }
 
-      // Buscar caja abierta por el admin en esa sucursal
-      const cajaAbiertaResult = await client.query(
+      // Caja abierta por el admin o, si no, la primera de la sucursal
+      const cajaResult = await client.query(
         `
         SELECT c.id
         FROM cajas c
         WHERE c.sucursal_id = $1
-          AND c.estado_caja = 'abierta'
-          AND (
-            SELECT mc.usuario_id
-            FROM movimientos_caja mc
-            WHERE mc.caja_id = c.id
-              AND mc.tipo IN ('apertura', 'cierre')
-            ORDER BY mc.fecha DESC, mc.id DESC
-            LIMIT 1
-          ) = $2
-        ORDER BY c.id ASC
+        ORDER BY
+          COALESCE(c.estado_caja = 'abierta' AND (
+              SELECT mc.usuario_id
+              FROM movimientos_caja mc
+              WHERE mc.caja_id = c.id
+                AND mc.tipo IN ('apertura', 'cierre')
+              ORDER BY mc.fecha DESC, mc.id DESC
+              LIMIT 1
+            ) = $2, false) DESC,
+          c.id ASC
         LIMIT 1
         `,
         [sucursal_id, userId]
       );
-
-      if (cajaAbiertaResult.rows.length > 0) {
-        caja_id = cajaAbiertaResult.rows[0].id;
-      } else {
-        const cajaSucursalResult = await client.query(
-          `SELECT id FROM cajas WHERE sucursal_id = $1 ORDER BY id ASC LIMIT 1`,
-          [sucursal_id]
-        );
-        if (cajaSucursalResult.rows.length > 0) {
-          caja_id = cajaSucursalResult.rows[0].id;
-        }
+      if (cajaResult.rows.length > 0) {
+        caja_id = cajaResult.rows[0].id;
       }
     } else {
       sucursal_id = sucursal_empleado;
@@ -447,29 +421,34 @@ const processSale = async (userId, saleData, sucursalId = null) => {
       );
     }
 
+    // Todos los productos del carrito en UNA consulta (antes una por producto)
+    const productosResult = await client.query(
+      `SELECT
+         ps.producto_id,
+         p.nombre,
+         p.precio_venta,
+         ps.stock,
+         ps.stock IS NULL as sin_stock
+       FROM producto_sucursal ps
+       JOIN productos p ON ps.producto_id = p.id
+       WHERE ps.producto_id = ANY($1::int[]) AND ps.sucursal_id = $2
+       ORDER BY ps.producto_id
+       FOR UPDATE OF ps`,
+      [[...cantidadesPorProducto.keys()], sucursal_id]
+    );
+    const infoProductos = new Map(
+      productosResult.rows.map((r) => [Number(r.producto_id), r])
+    );
+    const productosConStock = new Set();
+
     for (const [productoId, cantidadTotal] of cantidadesPorProducto.entries()) {
-      const productQuery = `
-        SELECT
-          p.nombre,
-          p.precio_venta,
-          ps.stock,
-          ps.stock IS NULL as sin_stock
-        FROM producto_sucursal ps
-        JOIN productos p ON ps.producto_id = p.id
-        WHERE ps.producto_id = $1 AND ps.sucursal_id = $2
-        FOR UPDATE OF ps
-      `;
+      const productInfo = infoProductos.get(productoId);
 
-      const productResult = await client.query(productQuery, [
-        productoId,
-        sucursal_id,
-      ]);
-
-      if (productResult.rows.length === 0) {
+      if (!productInfo) {
         throw new Error("Producto no encontrado en la sucursal");
       }
 
-      const productInfo = productResult.rows[0];
+      if (!productInfo.sin_stock) productosConStock.add(productoId);
       preciosReales.set(productoId, Number(productInfo.precio_venta));
 
       if (!productInfo.sin_stock) {
@@ -627,38 +606,40 @@ const processSale = async (userId, saleData, sucursalId = null) => {
     const saleResult = await client.query(insertSaleQuery, saleValues);
     const ventaId = saleResult.rows[0].id;
 
-    // 6. Detalles y stock
-    for (const producto of saleData.productos) {
-      await client.query(
-        `INSERT INTO detalle_venta_productos (
-          venta_producto_id, producto_id, cantidad, precio_unitario, subtotal
-        ) VALUES ($1, $2, $3, $4, $5)`,
-        [
-          ventaId,
-          producto.producto_id,
-          producto.cantidad,
-          producto.precio_unitario,
-          producto.subtotal,
-        ]
-      );
+    // 6. Detalles y stock: todas las líneas en una inserción y todo el
+    //    stock en una actualización (antes eran 3 consultas por producto)
+    await client.query(
+      `INSERT INTO detalle_venta_productos (
+         venta_producto_id, producto_id, cantidad, precio_unitario, subtotal
+       )
+       SELECT $1, d.producto_id, d.cantidad, d.precio_unitario, d.subtotal
+       FROM unnest($2::int[], $3::int[], $4::numeric[], $5::numeric[])
+         WITH ORDINALITY AS d(producto_id, cantidad, precio_unitario, subtotal, orden)
+       ORDER BY d.orden`,
+      [
+        ventaId,
+        saleData.productos.map((p) => Number(p.producto_id)),
+        saleData.productos.map((p) => Number(p.cantidad)),
+        saleData.productos.map((p) => p.precio_unitario),
+        saleData.productos.map((p) => p.subtotal),
+      ]
+    );
 
-      const stockCheck = await client.query(
-        `SELECT stock IS NULL as sin_stock 
-         FROM producto_sucursal 
-         WHERE producto_id = $1 AND sucursal_id = $2`,
-        [producto.producto_id, sucursal_id]
+    const descontar = [...cantidadesPorProducto.entries()].filter(([id]) =>
+      productosConStock.has(id)
+    );
+    if (descontar.length > 0) {
+      const updateStock = await client.query(
+        `UPDATE producto_sucursal ps
+         SET stock = ps.stock - d.cantidad
+         FROM unnest($1::int[], $2::int[]) AS d(producto_id, cantidad)
+         WHERE ps.producto_id = d.producto_id
+           AND ps.sucursal_id = $3
+           AND ps.stock >= d.cantidad`,
+        [descontar.map(([id]) => id), descontar.map(([, c]) => c), sucursal_id]
       );
-
-      if (stockCheck.rows.length > 0 && !stockCheck.rows[0].sin_stock) {
-        const updateStock = await client.query(
-          `UPDATE producto_sucursal
-           SET stock = stock - $1
-           WHERE producto_id = $2 AND sucursal_id = $3 AND stock >= $1`,
-          [Number(producto.cantidad), producto.producto_id, sucursal_id]
-        );
-        if (updateStock.rowCount === 0) {
-          throw new Error("Stock insuficiente al descontar el producto");
-        }
+      if (updateStock.rowCount !== descontar.length) {
+        throw new Error("Stock insuficiente al descontar el producto");
       }
     }
 

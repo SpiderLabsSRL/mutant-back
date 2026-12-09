@@ -1,4 +1,5 @@
 const { query, pool } = require("../../db");
+const { rutaImagen, esUrlDeImagen } = require("../utils/imagenes");
 
 // ============================================
 // HELPERS
@@ -42,7 +43,7 @@ const getAllProducts = async (sucursalId) => {
       p.precio_venta, 
       p.precio_compra,
       p.codigo,
-      p.imagen,
+      CASE WHEN octet_length(p.imagen) > 16 THEN md5(p.imagen) END AS imagen_version,
       p.landing,
       p.estado,
       COALESCE(
@@ -77,11 +78,20 @@ const getAllProducts = async (sucursalId) => {
 
   const result = await query(sql, params);
 
-  return result.rows.map((row) => ({
+  return result.rows.map(({ imagen_version, ...row }) => ({
     ...row,
-    imagen: bufferToDataUrl(row.imagen),
+    imagen: rutaImagen(row.idproducto, imagen_version),
     stock_info: row.stock_info || [],
   }));
+};
+
+// ============================================
+// IMAGEN DE UN PRODUCTO (bytes)
+// ============================================
+const getProductImage = async (id) => {
+  const result = await query(`SELECT imagen FROM productos WHERE id = $1`, [id]);
+  const imagen = result.rows[0]?.imagen;
+  return Buffer.isBuffer(imagen) && imagen.length > 16 ? imagen : null;
 };
 
 // ============================================
@@ -96,7 +106,7 @@ const getProductById = async (id) => {
       p.precio_venta, 
       p.precio_compra,
       p.codigo,
-      p.imagen,
+      CASE WHEN octet_length(p.imagen) > 16 THEN md5(p.imagen) END AS imagen_version,
       p.landing,
       p.estado,
       COALESCE(
@@ -118,10 +128,10 @@ const getProductById = async (id) => {
 
   if (result.rows.length === 0) return null;
 
-  const row = result.rows[0];
+  const { imagen_version, ...row } = result.rows[0];
   return {
     ...row,
-    imagen: bufferToDataUrl(row.imagen),
+    imagen: rutaImagen(row.idproducto, imagen_version),
     stock_info: row.stock_info || [],
   };
 };
@@ -148,7 +158,7 @@ const createProduct = async (data) => {
   try {
     await client.query("BEGIN");
 
-    const imagenBuffer = dataUrlToBuffer(imagen);
+    const imagenBuffer = esUrlDeImagen(imagen) ? null : dataUrlToBuffer(imagen);
 
     const productResult = await client.query(
       `INSERT INTO productos 
@@ -226,7 +236,8 @@ const updateProduct = async (id, data) => {
 
     const imagenBuffer = dataUrlToBuffer(imagen);
 
-    if (imagen !== undefined && imagen !== null) {
+    // Si llega la URL de la imagen actual, la imagen no cambió
+    if (imagen !== undefined && imagen !== null && !esUrlDeImagen(imagen)) {
       await client.query(
         `UPDATE productos 
          SET nombre = $1, precio_venta = $2, precio_compra = $3, codigo = $4, imagen = $5, landing = $6
@@ -469,6 +480,7 @@ const getSucursales = async () => {
 // ============================================
 module.exports = {
   getAllProducts,
+  getProductImage,
   getProductById,
   createProduct,
   updateProduct,

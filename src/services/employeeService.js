@@ -59,28 +59,34 @@ exports.getEmployees = async () => {
     ORDER BY p.nombres, p.apellidos
   `);
 
-  const employeesWithHorarios = await Promise.all(
-    result.rows.map(async (employee) => {
-      const horariosResult = await query(
-        `SELECT 
-          he.dia_semana, 
-          he.hora_ingreso, 
-          he.hora_salida,
-          he.sucursal_id,
-          s.nombre as sucursal_nombre
-         FROM horarios_empleado he
-         LEFT JOIN sucursales s ON he.sucursal_id = s.id
-         WHERE he.empleado_id = $1 
-         ORDER BY he.dia_semana, he.hora_ingreso`,
-        [employee.id]
-      );
+  // Todos los horarios en UNA consulta (antes era una por empleado: con 18
+  // empleados eran 18 viajes a la base)
+  const ids = result.rows.map((e) => e.id);
+  const horariosPorEmpleado = new Map(ids.map((id) => [id, []]));
+  if (ids.length > 0) {
+    const horariosResult = await query(
+      `SELECT 
+        he.empleado_id,
+        he.dia_semana, 
+        he.hora_ingreso, 
+        he.hora_salida,
+        he.sucursal_id,
+        s.nombre as sucursal_nombre
+       FROM horarios_empleado he
+       LEFT JOIN sucursales s ON he.sucursal_id = s.id
+       WHERE he.empleado_id = ANY($1::int[])
+       ORDER BY he.empleado_id, he.dia_semana, he.hora_ingreso`,
+      [ids]
+    );
+    for (const { empleado_id, ...horario } of horariosResult.rows) {
+      horariosPorEmpleado.get(empleado_id)?.push(horario);
+    }
+  }
 
-      return {
-        ...employee,
-        horarios: horariosResult.rows,
-      };
-    })
-  );
+  const employeesWithHorarios = result.rows.map((employee) => ({
+    ...employee,
+    horarios: horariosPorEmpleado.get(employee.id) || [],
+  }));
 
   return employeesWithHorarios;
 };

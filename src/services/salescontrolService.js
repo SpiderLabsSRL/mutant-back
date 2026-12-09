@@ -1,6 +1,13 @@
 // backend/services/salescontrolService.js
 const { query, pool } = require("../../db");
 const { registrarMovimientoCaja, round2 } = require("../utils/cajaMovimientos");
+const {
+  hoyLaPaz,
+  sumarDias,
+  inicioSemana,
+  inicioMes,
+  finMes,
+} = require("../utils/fechas");
 
 // ============================================
 // Suma, por caja y método (efectivo/qr), los ingresos que generaron
@@ -109,65 +116,62 @@ const buildDateFilters = async (
   } else if (filters.dateFilterType === "today") {
     const lit = sqlDateLiteral(hoyLaPazStr);
     if (lit) whereConditions.push(`${col} = ${lit}`);
-  } else if (filters.dateFilterType === "yesterday") {
-    const r = await query(
-      "SELECT ($1::date - INTERVAL '1 day')::date::text as ayer",
-      [hoyLaPazStr]
-    );
-    const lit = sqlDateLiteral(r.rows[0].ayer);
-    if (lit) whereConditions.push(`${col} = ${lit}`);
-  } else if (filters.dateFilterType === "thisWeek") {
-    const r = await query(
-      `SELECT 
-        date_trunc('week', $1::date)::date::text as inicio_semana,
-        (date_trunc('week', $1::date) + INTERVAL '6 days')::date::text as fin_semana`,
-      [hoyLaPazStr]
-    );
-    const litStart = sqlDateLiteral(r.rows[0].inicio_semana);
-    const litEnd = sqlDateLiteral(r.rows[0].fin_semana);
-    if (litStart && litEnd) {
-      whereConditions.push(`${col} BETWEEN ${litStart} AND ${litEnd}`);
+  } else {
+    // Rangos relativos a hoy: se calculan aquí, sin ir a la base
+    let inicio = null;
+    let fin = null;
+    const hoy = hoyLaPazStr;
+    if (filters.dateFilterType === "yesterday") {
+      inicio = fin = sumarDias(hoy, -1);
+    } else if (filters.dateFilterType === "thisWeek") {
+      inicio = inicioSemana(hoy);
+      fin = sumarDias(inicio, 6);
+    } else if (filters.dateFilterType === "lastWeek") {
+      inicio = sumarDias(inicioSemana(hoy), -7);
+      fin = sumarDias(inicioSemana(hoy), -1);
+    } else if (filters.dateFilterType === "thisMonth") {
+      inicio = inicioMes(hoy);
+      fin = finMes(hoy);
+    } else if (filters.dateFilterType === "lastMonth") {
+      fin = sumarDias(inicioMes(hoy), -1);
+      inicio = inicioMes(fin);
     }
-  } else if (filters.dateFilterType === "lastWeek") {
-    const r = await query(
-      `SELECT 
-        (date_trunc('week', $1::date) - INTERVAL '7 days')::date::text as inicio,
-        (date_trunc('week', $1::date) - INTERVAL '1 day')::date::text as fin`,
-      [hoyLaPazStr]
-    );
-    const litStart = sqlDateLiteral(r.rows[0].inicio);
-    const litEnd = sqlDateLiteral(r.rows[0].fin);
+    const litStart = sqlDateLiteral(inicio);
+    const litEnd = sqlDateLiteral(fin);
     if (litStart && litEnd) {
-      whereConditions.push(`${col} BETWEEN ${litStart} AND ${litEnd}`);
-    }
-  } else if (filters.dateFilterType === "thisMonth") {
-    const r = await query(
-      `SELECT 
-        date_trunc('month', $1::date)::date::text as inicio,
-        (date_trunc('month', $1::date) + INTERVAL '1 month - 1 day')::date::text as fin`,
-      [hoyLaPazStr]
-    );
-    const litStart = sqlDateLiteral(r.rows[0].inicio);
-    const litEnd = sqlDateLiteral(r.rows[0].fin);
-    if (litStart && litEnd) {
-      whereConditions.push(`${col} BETWEEN ${litStart} AND ${litEnd}`);
-    }
-  } else if (filters.dateFilterType === "lastMonth") {
-    const r = await query(
-      `SELECT 
-        date_trunc('month', $1::date - INTERVAL '1 month')::date::text as inicio,
-        (date_trunc('month', $1::date) - INTERVAL '1 day')::date::text as fin`,
-      [hoyLaPazStr]
-    );
-    const litStart = sqlDateLiteral(r.rows[0].inicio);
-    const litEnd = sqlDateLiteral(r.rows[0].fin);
-    if (litStart && litEnd) {
-      whereConditions.push(`${col} BETWEEN ${litStart} AND ${litEnd}`);
+      whereConditions.push(
+        litStart === litEnd
+          ? `${col} = ${litStart}`
+          : `${col} BETWEEN ${litStart} AND ${litEnd}`
+      );
     }
   }
 
   return pc;
 };
+
+// Datos del usuario del filtro "Usuario". Una pantalla de ventas pide lista,
+// totales y resumen (productos y servicios): antes se consultaba lo mismo
+// varias veces seguidas. Se recuerda 60 s.
+const cacheUsuarioFiltro = new Map();
+function datosUsuarioFiltro(usuarioId) {
+  const e = cacheUsuarioFiltro.get(usuarioId);
+  if (e && e.hasta > Date.now()) return e.promesa;
+  const promesa = query(
+    `SELECT u.empleado_id, e.sucursal_id, e.rol
+     FROM usuarios u
+     INNER JOIN empleados e ON u.empleado_id = e.id
+     WHERE u.id = $1::int
+     LIMIT 1`,
+    [usuarioId]
+  ).catch((error) => {
+    cacheUsuarioFiltro.delete(usuarioId);
+    throw error;
+  });
+  if (cacheUsuarioFiltro.size > 500) cacheUsuarioFiltro.clear();
+  cacheUsuarioFiltro.set(usuarioId, { promesa, hasta: Date.now() + 60 * 1000 });
+  return promesa;
+}
 
 async function applyEmpleadoFilter(
   whereConditions,
@@ -179,14 +183,7 @@ async function applyEmpleadoFilter(
 ) {
   if (!empleadoIdFilter) return paramCount;
 
-  const usuarioResult = await query(
-    `SELECT u.empleado_id, e.sucursal_id, e.rol
-     FROM usuarios u
-     INNER JOIN empleados e ON u.empleado_id = e.id
-     WHERE u.id = $1::int
-     LIMIT 1`,
-    [Number(empleadoIdFilter)]
-  );
+  const usuarioResult = await datosUsuarioFiltro(Number(empleadoIdFilter));
 
   if (usuarioResult.rows.length === 0) {
     whereConditions.push("1=0");
@@ -292,10 +289,7 @@ const getSales = async (
     const tipo =
       effectiveFilters.tipo === "servicio" ? "servicio" : "producto";
 
-    const todayResult = await query(
-      "SELECT (NOW() AT TIME ZONE 'America/La_Paz')::date::text as hoy_la_paz"
-    );
-    const hoyLaPazStr = todayResult.rows[0].hoy_la_paz;
+    const hoyLaPazStr = hoyLaPaz();
 
     const offset = (page - 1) * pageSize;
 
@@ -540,10 +534,7 @@ const getTotals = async (
       userRol
     );
 
-    const todayRes = await query(
-      "SELECT (NOW() AT TIME ZONE 'America/La_Paz')::date::text as hoy_la_paz"
-    );
-    const hoyLaPazStr = todayRes.rows[0].hoy_la_paz;
+    const hoyLaPazStr = hoyLaPaz();
 
     const prod = await buildWhereConditions(
       "vp",
@@ -734,10 +725,7 @@ const getResumen = async (
       userRol
     );
 
-    const todayRes = await query(
-      "SELECT (NOW() AT TIME ZONE 'America/La_Paz')::date::text as hoy_la_paz"
-    );
-    const hoyLaPazStr = todayRes.rows[0].hoy_la_paz;
+    const hoyLaPazStr = hoyLaPaz();
 
     const prod = await buildWhereConditions(
       "vp",

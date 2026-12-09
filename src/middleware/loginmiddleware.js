@@ -1,6 +1,51 @@
 const jwt = require("jsonwebtoken");
 const db = require("../../db");
 
+// ============================================
+// Caché corta de usuarios autenticados.
+// Antes cada petición consultaba la base para validar la sesión (~170 ms
+// desde Bolivia, y una pantalla hace 5-10 peticiones). Ahora el usuario se
+// guarda 60 s en memoria; si llegan varias peticiones a la vez, comparten
+// una sola consulta. Al cambiar empleados, cajas o sucursales se vacía
+// (ver index.js), así que bajas y cambios de rol se aplican al instante en
+// este servidor y en máximo 60 s en los demás.
+// ============================================
+const CACHE_USUARIOS_MS = 60 * 1000;
+const cacheUsuarios = new Map();
+
+const limpiarCacheUsuarios = () => cacheUsuarios.clear();
+
+const limpiezaCache = setInterval(() => {
+  const ahora = Date.now();
+  for (const [k, e] of cacheUsuarios) {
+    if (e.hasta && e.hasta <= ahora) cacheUsuarios.delete(k);
+  }
+}, CACHE_USUARIOS_MS);
+limpiezaCache.unref();
+
+const usuarioEnCache = (clave, cargar) => {
+  const e = cacheUsuarios.get(clave);
+  if (e) {
+    if (e.promesa) return e.promesa;
+    if (e.hasta > Date.now()) return Promise.resolve(e.valor);
+  }
+  const promesa = cargar().then(
+    (valor) => {
+      cacheUsuarios.set(clave, { valor, hasta: Date.now() + CACHE_USUARIOS_MS });
+      return valor;
+    },
+    (error) => {
+      cacheUsuarios.delete(clave);
+      throw error;
+    }
+  );
+  cacheUsuarios.set(clave, { promesa });
+  return promesa;
+};
+
+// Copia para que ninguna ruta modifique el usuario guardado
+const copiar = (u) => (u ? { ...u, horarios: u.horarios ? [...u.horarios] : u.horarios } : null);
+
 const authenticate = async (req, res, next) => {
   try {
     // 1. Obtener el token del header Authorization
@@ -89,32 +134,41 @@ const authenticate = async (req, res, next) => {
     `;
     
     if (decoded.userType === "cliente") {
-      const clientResult = await db.query(
-        `SELECT uc.id as idusuario, uc.username, 'cliente' as rol,
-                p.id as idpersona, p.nombres, p.apellidos
-         FROM usuarios_clientes uc
-         INNER JOIN personas p ON uc.persona_id = p.id
-         WHERE uc.id = $1 AND COALESCE(uc.estado, 1) = 1`,
-        [decoded.id]
+      const cliente = copiar(
+        await usuarioEnCache(`cliente:${decoded.id}`, async () => {
+          const r = await db.query(
+            // usuarios_clientes solo tiene id, username y password_hash
+            `SELECT uc.id as idusuario, uc.username, 'cliente' as rol
+             FROM usuarios_clientes uc
+             WHERE uc.id = $1`,
+            [decoded.id]
+          );
+          return r.rows[0] || null;
+        })
       );
 
-      if (clientResult.rows.length === 0) {
+      if (!cliente) {
         return res.status(401).json({
           success: false,
           message: "User not found",
         });
       }
 
-      user = clientResult.rows[0];
+      user = cliente;
       user.userType = "cliente";
     } else {
-      const userResult = await db.query(userQuery, [decoded.id]);
+      const empleado = copiar(
+        await usuarioEnCache(`empleado:${decoded.id}`, async () => {
+          const r = await db.query(userQuery, [decoded.id]);
+          return r.rows[0] || null;
+        })
+      );
 
       if (
-        userResult.rows.length === 0 ||
-        (userResult.rows[0].rol !== "admin" &&
-          userResult.rows[0].idsucursal &&
-          userResult.rows[0].estado_sucursal !== 1)
+        !empleado ||
+        (empleado.rol !== "admin" &&
+          empleado.idsucursal &&
+          empleado.estado_sucursal !== 1)
       ) {
         return res.status(401).json({
           success: false,
@@ -122,7 +176,7 @@ const authenticate = async (req, res, next) => {
         });
       }
 
-      user = userResult.rows[0];
+      user = empleado;
       delete user.estado_sucursal;
       user.userType = 'empleado';
       
@@ -195,4 +249,5 @@ const authorize = (requiredRoles) => {
 module.exports = {
   authenticate,
   authorize,
+  limpiarCacheUsuarios,
 };

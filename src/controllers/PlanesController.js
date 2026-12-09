@@ -1,5 +1,6 @@
 // src/controllers/PlanesController.js
 const planesService = require("../services/PlanesService");
+const { imagenesConDominio } = require("../utils/imagenes");
 
 class PlanesController {
   // ============================================
@@ -132,7 +133,7 @@ class PlanesController {
   async getProductosLanding(req, res) {
     try {
       const productos = await planesService.getProductosLanding();
-      res.json(productos);
+      res.json(imagenesConDominio(req, productos));
     } catch (error) {
       console.error("Error en getProductosLanding:", error);
       res.status(500).json({
@@ -148,7 +149,7 @@ class PlanesController {
       if (!producto) {
         return res.status(404).json({ error: "Producto no encontrado" });
       }
-      res.json(producto);
+      res.json(imagenesConDominio(req, producto));
     } catch (error) {
       console.error("Error en getProductoById:", error);
       res.status(500).json({

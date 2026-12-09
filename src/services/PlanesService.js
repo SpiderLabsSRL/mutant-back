@@ -1,5 +1,6 @@
 // src/services/PlanesService.js
 const { query, pool } = require("../../db");
+const { rutaImagen } = require("../utils/imagenes");
 
 // ============================================
 // HELPERS
@@ -385,7 +386,7 @@ class PlanesService {
         p.descripcion,
         p.codigo,
         p.precio_venta AS precio,
-        p.imagen,
+        CASE WHEN octet_length(p.imagen) > 16 THEN md5(p.imagen) END AS imagen_version,
         p.landing,
         p.estado,
         COALESCE(
@@ -406,7 +407,7 @@ class PlanesService {
       descripcion: row.descripcion || "",
       codigo: row.codigo,
       precio: parseFloat(row.precio) || 0,
-      imagen: bufferToDataUrl(row.imagen),
+      imagen: rutaImagen(row.id, row.imagen_version),
       landing: row.landing,
       stock: parseInt(row.stock_total) || 0,
       categoria: "General",
@@ -426,7 +427,7 @@ class PlanesService {
         p.descripcion,
         p.codigo,
         p.precio_venta AS precio,
-        p.imagen,
+        CASE WHEN octet_length(p.imagen) > 16 THEN md5(p.imagen) END AS imagen_version,
         p.landing,
         p.estado,
         COALESCE(
@@ -451,7 +452,7 @@ class PlanesService {
       descripcion: row.descripcion || "",
       codigo: row.codigo,
       precio: parseFloat(row.precio) || 0,
-      imagen: bufferToDataUrl(row.imagen),
+      imagen: rutaImagen(row.id, row.imagen_version),
       landing: row.landing,
       stock: parseInt(row.stock_total) || 0,
       categoria: "General",

@@ -4,6 +4,7 @@ const {
   splitMontoPorMetodo,
   round2,
 } = require("../utils/cajaMovimientos");
+const { ahoraLaPaz } = require("../utils/fechas");
 
 // ============================================
 // CONVENCIÓN DE ESTADOS POR TABLA (verificado en BD)
@@ -705,10 +706,8 @@ exports.registerMember = async (registrationData) => {
     // ============================================
     // 6. Fecha actual (La Paz)
     // ============================================
-    const fechaActualResult = await client.query(
-      `SELECT TIMEZONE('America/La_Paz', NOW()) as fecha_actual`
-    );
-    const fechaActual = fechaActualResult.rows[0].fecha_actual;
+    // Hora de La Paz calculada aquí (antes era una consulta a la base)
+    const fechaActual = ahoraLaPaz();
 
     // ============================================
     // 7. Crear inscripciones
@@ -1102,10 +1101,8 @@ exports.updatePagoPendiente = async (pagoId, montoPagado) => {
       throw new Error("El monto pagado no puede ser mayor al monto pendiente");
     }
 
-    const fechaActualResult = await client.query(
-      `SELECT TIMEZONE('America/La_Paz', NOW()) as fecha_actual`
-    );
-    const fechaActual = fechaActualResult.rows[0].fecha_actual;
+    // Hora de La Paz calculada aquí (antes era una consulta a la base)
+    const fechaActual = ahoraLaPaz();
 
     await client.query(
       `

@@ -1,6 +1,7 @@
 // services/PendientesService.js
 const { query, pool } = require("../../db");
 const { registrarCobroEnCaja, round2 } = require("../utils/cajaMovimientos");
+const { ahoraLaPaz } = require("../utils/fechas");
 
 // ============================================
 // OBTENER PAGOS PENDIENTES
@@ -105,10 +106,8 @@ exports.registrarPago = async (pagoId, pagoData) => {
     }
     
     // 2. Fecha actual en zona horaria La Paz
-    const fechaActualResult = await client.query(`
-      SELECT TIMEZONE('America/La_Paz', NOW()) as fecha_actual
-    `);
-    const fechaActual = fechaActualResult.rows[0].fecha_actual;
+    // Hora de La Paz calculada aquí (antes era una consulta a la base)
+    const fechaActual = ahoraLaPaz();
     
     const nuevoEstado = nuevoMontoPendiente === 0 ? 'completado' : 'pendiente';
     
@@ -239,10 +238,8 @@ exports.cancelarPagoPendiente = async (pagoId, sucursalPermitida = null) => {
       throw new Error("Pago pendiente no encontrado o ya no está pendiente");
     }
     
-    const fechaActualResult = await client.query(`
-      SELECT TIMEZONE('America/La_Paz', NOW()) as fecha_actual
-    `);
-    const fechaActual = fechaActualResult.rows[0].fecha_actual;
+    // Hora de La Paz calculada aquí (antes era una consulta a la base)
+    const fechaActual = ahoraLaPaz();
     
     await client.query(`
       UPDATE pagos_pendientes 

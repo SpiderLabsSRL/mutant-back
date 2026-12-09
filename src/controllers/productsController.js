@@ -1,4 +1,5 @@
 const productsService = require("../services/productsService");
+const { imagenesConDominio, tipoImagen } = require("../utils/imagenes");
 const { query } = require("../../db");
 
 // ============================================
@@ -45,10 +46,32 @@ const getProducts = async (req, res) => {
   try {
     const { sucursal } = req.query;
     const products = await productsService.getAllProducts(sucursal);
-    res.json(products);
+    res.json(imagenesConDominio(req, products));
   } catch (error) {
     console.error("Error en getProducts:", error);
     res.status(500).json({ error: error.message });
+  }
+};
+
+// Imagen de un producto. Pública (se usa en <img>, que no manda token) y
+// guardada en caché por el navegador: la URL cambia (?v=) si cambia la imagen.
+const getProductImage = async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return res.status(404).end();
+    const imagen = await productsService.getProductImage(id);
+    if (!imagen) return res.status(404).end();
+    res.set({
+      "Content-Type": tipoImagen(imagen),
+      "Cache-Control": req.query.v
+        ? "public, max-age=31536000, immutable"
+        : "public, max-age=300",
+      "Cross-Origin-Resource-Policy": "cross-origin",
+    });
+    res.send(imagen);
+  } catch (error) {
+    console.error("Error al obtener la imagen:", error.message);
+    res.status(500).end();
   }
 };
 
@@ -59,7 +82,7 @@ const getProductById = async (req, res) => {
     if (!product) {
       return res.status(404).json({ error: "Producto no encontrado" });
     }
-    res.json(product);
+    res.json(imagenesConDominio(req, product));
   } catch (error) {
     console.error("Error en getProductById:", error);
     res.status(500).json({ error: error.message });
@@ -110,7 +133,7 @@ const createProduct = async (req, res) => {
       landing: landing || false,
     });
 
-    res.status(201).json(newProduct);
+    res.status(201).json(imagenesConDominio(req, newProduct));
   } catch (error) {
     console.error("Error en createProduct:", error);
     res.status(500).json({ error: error.message });
@@ -162,7 +185,7 @@ const updateProduct = async (req, res) => {
       landing,
     });
 
-    res.json(updatedProduct);
+    res.json(imagenesConDominio(req, updatedProduct));
   } catch (error) {
     console.error("Error en updateProduct:", error);
     res.status(500).json({ error: error.message });
@@ -189,7 +212,7 @@ const toggleProductStatus = async (req, res) => {
       return res.status(404).json({ error: "Producto no encontrado" });
     }
 
-    res.json(updatedProduct);
+    res.json(imagenesConDominio(req, updatedProduct));
   } catch (error) {
     console.error("Error en toggleProductStatus:", error);
     res.status(500).json({ error: error.message });
@@ -205,7 +228,7 @@ const toggleProductLanding = async (req, res) => {
       return res.status(404).json({ error: "Producto no encontrado" });
     }
 
-    res.json(updatedProduct);
+    res.json(imagenesConDominio(req, updatedProduct));
   } catch (error) {
     console.error("Error en toggleProductLanding:", error);
     res.status(500).json({ error: error.message });
@@ -276,6 +299,7 @@ const getSucursales = async (req, res) => {
 };
 
 module.exports = {
+  getProductImage,
   getProducts,
   getProductById,
   createProduct,

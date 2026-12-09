@@ -52,7 +52,7 @@ const authenticateUser = async (username, password) => {
           'cliente' as rol,
           1 as estado_empleado
         FROM usuarios_clientes
-        WHERE username = $1 AND COALESCE(estado, 1) = 1`,
+        WHERE username = $1`, // usuarios_clientes no tiene columna estado
         [username]
       );
 

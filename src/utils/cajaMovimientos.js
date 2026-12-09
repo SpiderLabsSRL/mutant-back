@@ -74,23 +74,35 @@ async function registrarMovimientoCaja(
     throw new Error("El monto del movimiento debe ser mayor a 0");
   }
 
-  const caja = await lockCaja(client, cajaId);
-
-  if (requiereAbierta && caja.estado_caja !== "abierta") {
-    throw new Error(mensajeCajaCerrada);
-  }
-
-  const montoAnterior = metodo === "qr" ? caja.total_qr : caja.total;
-  const montoActual = round2(
-    tipo === "ingreso" ? montoAnterior + montoNum : montoAnterior - montoNum
-  );
-
-  const insert = await client.query(
-    `INSERT INTO movimientos_caja
-       (caja_id, usuario_id, monto, tipo, metodo, descripcion,
-        monto_anterior, monto_actual, venta_servicio_id, venta_producto_id, fecha)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TIMEZONE('America/La_Paz', NOW()))
-     RETURNING id`,
+  // Bloquear la caja, registrar el movimiento y actualizar el saldo en UNA
+  // sola consulta (antes eran 3 idas a la base por movimiento).
+  const columna = columnaTotal(metodo);
+  const signo = tipo === "ingreso" ? 1 : -1;
+  const result = await client.query(
+    `WITH caja AS (
+       SELECT estado_caja, COALESCE(${columna}, 0)::numeric AS anterior
+       FROM cajas
+       WHERE id = $1
+       FOR UPDATE
+     ),
+     mov AS (
+       INSERT INTO movimientos_caja
+         (caja_id, usuario_id, monto, tipo, metodo, descripcion,
+          monto_anterior, monto_actual, venta_servicio_id, venta_producto_id, fecha)
+       SELECT $1, $2, $3, $4, $5, $6,
+              caja.anterior, ROUND(caja.anterior + $7::numeric * $3::numeric, 2),
+              $8, $9, TIMEZONE('America/La_Paz', NOW())
+       FROM caja
+       WHERE NOT $10::boolean OR caja.estado_caja = 'abierta'
+       RETURNING id, monto_anterior, monto_actual
+     ),
+     saldo AS (
+       UPDATE cajas SET ${columna} = mov.monto_actual
+       FROM mov
+       WHERE cajas.id = $1
+     )
+     SELECT caja.estado_caja, mov.id, mov.monto_anterior, mov.monto_actual
+     FROM caja LEFT JOIN mov ON true`,
     [
       cajaId,
       usuarioId,
@@ -98,19 +110,26 @@ async function registrarMovimientoCaja(
       tipo,
       metodo,
       descripcion,
-      montoAnterior,
-      montoActual,
+      signo,
       ventaServicioId,
       ventaProductoId,
+      requiereAbierta,
     ]
   );
 
-  await client.query(
-    `UPDATE cajas SET ${columnaTotal(metodo)} = $1 WHERE id = $2`,
-    [montoActual, cajaId]
-  );
+  if (result.rows.length === 0) {
+    throw new Error("Caja no encontrada");
+  }
+  const fila = result.rows[0];
+  if (!fila.id) {
+    throw new Error(mensajeCajaCerrada);
+  }
 
-  return { id: insert.rows[0].id, montoAnterior, montoActual };
+  return {
+    id: fila.id,
+    montoAnterior: parseFloat(fila.monto_anterior) || 0,
+    montoActual: parseFloat(fila.monto_actual) || 0,
+  };
 }
 
 /**

@@ -9,6 +9,9 @@ async function resolveUserSucursalId(req) {
   if (req.user?.idsucursal) {
     return Number(req.user.idsucursal);
   }
+  // Empleado autenticado: el middleware ya trajo su sucursal (el admin
+  // puede no tener). Evita otra ida a la base en cada consulta.
+  if (req.user?.idempleado) return null;
   const empleadoId = req.user?.idempleado || req.user?.empleado_id;
   const usuarioId = req.user?.idusuario || req.user?.id;
 
@@ -37,6 +40,7 @@ async function resolveUserSucursalId(req) {
 }
 
 async function resolveUserEmpleadoId(req) {
+  if (req.user?.idempleado) return Number(req.user.idempleado);
   const usuarioId = req.user?.idusuario || req.user?.id;
   if (!usuarioId) return null;
 

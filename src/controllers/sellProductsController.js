@@ -1,5 +1,6 @@
 // src/controllers/sellProductsController.js
 const sellProductsService = require("../services/sellProductsService");
+const { imagenesConDominio } = require("../utils/imagenes");
 
 // ============================================
 // 🔒 LOCK EN MEMORIA contra doble venta
@@ -30,8 +31,12 @@ const getProducts = async (req, res) => {
       return res.status(400).json({ error: "ID de usuario válido requerido" });
     }
 
-    const products = await sellProductsService.getProducts(userId, sucursalId);
-    res.json(products);
+    const products = await sellProductsService.getProducts(
+      userId,
+      sucursalId,
+      req.user
+    );
+    res.json(imagenesConDominio(req, products));
   } catch (error) {
     console.error("Error en getProducts:", error);
 
@@ -63,7 +68,8 @@ const getCashRegisterStatus = async (req, res) => {
 
     const status = await sellProductsService.getCashRegisterStatus(
       userId,
-      sucursalId
+      sucursalId,
+      req.user
     );
     res.json(status);
   } catch (error) {
@@ -109,7 +115,8 @@ const validateCoupon = async (req, res) => {
     const cupon = await sellProductsService.validateCoupon(
       userId,
       codigo,
-      sucursalId
+      sucursalId,
+      req.user
     );
     res.json(cupon);
   } catch (error) {

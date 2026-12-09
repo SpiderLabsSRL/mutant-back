@@ -210,8 +210,11 @@ const getMembers = async (
 
     queryParams.push(itemsPerPage, offset);
 
-    const membersResult = await query(membersQuery, queryParams);
-    const countResult = await query(countQuery, queryParams.slice(0, -2));
+    // Lista y total a la vez (antes una después de la otra)
+    const [membersResult, countResult] = await Promise.all([
+      query(membersQuery, queryParams),
+      query(countQuery, queryParams.slice(0, -2)),
+    ]);
 
     const totalCount = parseInt(countResult.rows[0]?.total_count || 0);
 

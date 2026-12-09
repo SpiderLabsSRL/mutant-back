@@ -146,9 +146,12 @@ exports.getCashRegisterStatus = async (idCaja) => {
 // ============================================
 exports.getAssignedCashRegister = async (idUsuario, sucursalId) => {
   try {
-    // 1. Obtener datos del usuario
+    // 1. Usuario y su caja asignada en una sola consulta
     const userResult = await query(
-      `SELECT u.empleado_id, e.rol, e.sucursal_id
+      `SELECT u.empleado_id, e.rol, e.sucursal_id,
+              (SELECT ec.caja_id FROM empleado_caja ec
+               WHERE ec.empleado_id = e.id AND ec.estado = 1
+               LIMIT 1) AS caja_empleado
        FROM usuarios u
        INNER JOIN empleados e ON u.empleado_id = e.id
        WHERE u.id = $1`,
@@ -159,79 +162,47 @@ exports.getAssignedCashRegister = async (idUsuario, sucursalId) => {
       throw new Error("Usuario no encontrado");
     }
 
-    const { empleado_id: empleadoId, rol, sucursal_id: sucursalEmpleado } =
-      userResult.rows[0];
+    const { rol, caja_empleado: cajaEmpleado } = userResult.rows[0];
 
     // ============================================
     // 🔥 ADMIN: caja por sucursal seleccionada
     // ============================================
     if (rol === "admin") {
-      // Sucursal a usar: la que venga del frontend, o la del empleado, o la 1
       const sucursalFinal = Number(sucursalId);
       if (!sucursalFinal) {
         throw new Error("Selecciona la sucursal en la que vas a trabajar");
       }
 
-      // 1) Buscar si el admin tiene una caja ABIERTA en esa sucursal.
-      //    Se entiende "abierta por él" si el último movimiento de caja
-      //    es una apertura (no cierre) hecha por este mismo usuario.
-      const cajaAbiertaResult = await query(
+      // En una sola consulta y en este orden de preferencia:
+      // 1) la caja ABIERTA por este admin (su último movimiento de
+      //    apertura/cierre es suyo), 2) la primera caja CERRADA para que
+      //    pueda abrirla, 3) cualquier caja de la sucursal.
+      const cajaResult = await query(
         `
         SELECT c.id
         FROM cajas c
         WHERE c.sucursal_id = $1
-          AND c.estado_caja = 'abierta'
-          AND (
-            SELECT mc.usuario_id
-            FROM movimientos_caja mc
-            WHERE mc.caja_id = c.id
-              AND mc.tipo IN ('apertura', 'cierre')
-            ORDER BY mc.fecha DESC, mc.id DESC
-            LIMIT 1
-          ) = $2
-        ORDER BY c.id ASC
+        ORDER BY
+          CASE
+            WHEN c.estado_caja = 'abierta' AND (
+                SELECT mc.usuario_id
+                FROM movimientos_caja mc
+                WHERE mc.caja_id = c.id
+                  AND mc.tipo IN ('apertura', 'cierre')
+                ORDER BY mc.fecha DESC, mc.id DESC
+                LIMIT 1
+              ) = $2 THEN 0
+            WHEN c.estado_caja = 'cerrada' THEN 1
+            ELSE 2
+          END,
+          c.id ASC
         LIMIT 1
         `,
         [sucursalFinal, idUsuario]
       );
 
-      if (cajaAbiertaResult.rows.length > 0) {
-        return cajaAbiertaResult.rows[0].id;
-      }
-
-      // 2) Si no tiene caja abierta, devolver la primera caja CERRADA
-      //    de esa sucursal para que pueda abrirla.
-      const cajaCerradaResult = await query(
-        `
-        SELECT c.id
-        FROM cajas c
-        WHERE c.sucursal_id = $1
-          AND c.estado_caja = 'cerrada'
-        ORDER BY c.id ASC
-        LIMIT 1
-        `,
-        [sucursalFinal]
-      );
-
-      if (cajaCerradaResult.rows.length > 0) {
-        return cajaCerradaResult.rows[0].id;
-      }
-
-      // 3) Si esa sucursal no tiene cajas, intentar con cualquier caja
-      //    activa (por si la sucursal aún no tiene cajas registradas).
-      const cualquierCajaResult = await query(
-        `
-        SELECT c.id
-        FROM cajas c
-        WHERE c.sucursal_id = $1
-        ORDER BY c.id ASC
-        LIMIT 1
-        `,
-        [sucursalFinal]
-      );
-
-      if (cualquierCajaResult.rows.length > 0) {
-        return cualquierCajaResult.rows[0].id;
+      if (cajaResult.rows.length > 0) {
+        return cajaResult.rows[0].id;
       }
 
       throw new Error(
@@ -240,23 +211,13 @@ exports.getAssignedCashRegister = async (idUsuario, sucursalId) => {
     }
 
     // ============================================
-    // NO ADMIN: lógica original (empleado_caja)
+    // NO ADMIN: caja asignada (empleado_caja)
     // ============================================
-    const cashRegisterResult = await query(
-      `
-      SELECT caja_id
-      FROM empleado_caja
-      WHERE empleado_id = $1 AND estado = 1
-      LIMIT 1
-    `,
-      [empleadoId]
-    );
-
-    if (cashRegisterResult.rows.length === 0) {
+    if (!cajaEmpleado) {
       throw new Error("No se encontró caja asignada para el empleado");
     }
 
-    return cashRegisterResult.rows[0].caja_id;
+    return cajaEmpleado;
   } catch (error) {
     console.error("Error in getAssignedCashRegister:", error);
     throw error;
